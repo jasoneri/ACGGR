@@ -5,28 +5,28 @@ import threading
 from contextlib import suppress
 from typing import Optional
 
-import dns.asyncresolver
-import dns.flags
-import dns.message
-import dns.rcode
-import dns.resolver
-import dns.rdatatype
 from loguru import logger
 
-from .doh import (
+from .doh_policy import (
     DNS_STUB_HOST,
     DNS_STUB_PORT,
     DOH_CONNECT_PROXY_HOST,
-    create_async_doh_resolver,
     normalize_doh_url,
-    resolve_host_via_doh,
 )
 
 
 class _DoHDnsProtocol(asyncio.DatagramProtocol):
     def __init__(self, doh_url: str):
-        self._resolver = create_async_doh_resolver(doh_url)
+        self._doh_url = doh_url
+        self._resolver = None
         self._transport: Optional[asyncio.DatagramTransport] = None
+
+    def _get_resolver(self):
+        if self._resolver is None:
+            from .doh import create_async_doh_resolver
+
+            self._resolver = create_async_doh_resolver(self._doh_url)
+        return self._resolver
 
     def connection_made(self, transport):
         self._transport = transport
@@ -35,6 +35,12 @@ class _DoHDnsProtocol(asyncio.DatagramProtocol):
         asyncio.create_task(self._handle_query(data, addr))
 
     async def _handle_query(self, data: bytes, addr):
+        import dns.flags
+        import dns.message
+        import dns.rcode
+        import dns.rdatatype
+        import dns.resolver
+
         try:
             request = dns.message.from_wire(data)
         except Exception:
@@ -54,7 +60,7 @@ class _DoHDnsProtocol(asyncio.DatagramProtocol):
             return
 
         try:
-            answer = await self._resolver.resolve(
+            answer = await self._get_resolver().resolve(
                 question.name,
                 question.rdtype,
                 search=False,
@@ -76,7 +82,7 @@ class _DoHDnsProtocol(asyncio.DatagramProtocol):
                     response.answer.append(answer.rrset)
         self._send(response, addr)
 
-    def _send(self, response: dns.message.Message, addr):
+    def _send(self, response, addr):
         if self._transport is None:
             return
         try:
@@ -95,25 +101,35 @@ class _DoHDnsStubService:
         self._startup_error: Optional[BaseException] = None
         self._doh_url = ""
 
-    def ensure_started(self, doh_url: str, *, timeout: float = 5.0) -> None:
+    def ensure_started(
+        self,
+        doh_url: str,
+        *,
+        timeout: float = 5.0,
+        wait_ready: bool = True,
+    ) -> None:
         normalized_url = normalize_doh_url(doh_url)
         if not normalized_url:
             return
         with self._lock:
-            if self._is_running_locked(normalized_url):
-                return
-            self._stop_locked()
-            self._ready = threading.Event()
-            self._startup_error = None
-            self._doh_url = normalized_url
-            self._thread = threading.Thread(
-                target=self._thread_main,
-                args=(normalized_url, self._ready),
-                name="DoHDnsStub",
-                daemon=True,
-            )
-            self._thread.start()
-        if not self._ready.wait(timeout):
+            if self._is_running_or_starting_locked(normalized_url):
+                ready_event = self._ready
+            else:
+                self._stop_locked()
+                self._ready = threading.Event()
+                self._startup_error = None
+                self._doh_url = normalized_url
+                self._thread = threading.Thread(
+                    target=self._thread_main,
+                    args=(normalized_url, self._ready),
+                    name="DoHDnsStub",
+                    daemon=True,
+                )
+                self._thread.start()
+                ready_event = self._ready
+        if not wait_ready:
+            return
+        if not ready_event.wait(timeout):
             raise TimeoutError("DoH DNS stub startup timed out")
         if self._startup_error is not None:
             raise RuntimeError(
@@ -124,13 +140,12 @@ class _DoHDnsStubService:
         with self._lock:
             self._stop_locked()
 
-    def _is_running_locked(self, doh_url: str) -> bool:
+    def _is_running_or_starting_locked(self, doh_url: str) -> bool:
         return (
             self._thread is not None
             and self._thread.is_alive()
             and self._startup_error is None
             and self._doh_url == doh_url
-            and self._stop_future is not None
         )
 
     def _stop_locked(self) -> None:
@@ -187,8 +202,17 @@ class _DoHDnsStubService:
 _doh_dns_stub_service = _DoHDnsStubService()
 
 
-def ensure_doh_dns_stub_started(doh_url: str, *, timeout: float = 5.0) -> None:
-    _doh_dns_stub_service.ensure_started(doh_url, timeout=timeout)
+def ensure_doh_dns_stub_started(
+    doh_url: str,
+    *,
+    timeout: float = 5.0,
+    wait_ready: bool = True,
+) -> None:
+    _doh_dns_stub_service.ensure_started(
+        doh_url,
+        timeout=timeout,
+        wait_ready=wait_ready,
+    )
 
 
 async def ensure_doh_dns_stub_started_async(doh_url: str, *, timeout: float = 5.0) -> None:
@@ -277,6 +301,8 @@ class _DoHConnectProxyService:
         stop_future = loop.create_future()
         server: Optional[asyncio.AbstractServer] = None
         try:
+            from .doh import create_async_doh_resolver
+
             resolver = create_async_doh_resolver(doh_url)
             server = loop.run_until_complete(
                 asyncio.start_server(
@@ -317,8 +343,10 @@ class _DoHConnectProxyService:
         self,
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
-        resolver: dns.asyncresolver.Resolver,
+        resolver,
     ) -> None:
+        from .doh import resolve_host_via_doh
+
         remote_writer: Optional[asyncio.StreamWriter] = None
         try:
             request_line = await asyncio.wait_for(reader.readline(), timeout=5.0)

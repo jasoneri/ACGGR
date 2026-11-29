@@ -13,11 +13,11 @@ This layer keeps only the script-reachable surface: mainline site-preprocess
 helpers, spider/queue plumbing and app-side helpers are out of scope.
 """
 import re as _re
-import asyncio
 import hashlib
 import contextlib
 from functools import lru_cache
 
+from core._notice_filter import install_qfluentwidgets_notice_filter
 from core.variables import __version__, APP_NAME, APP_TITLE  # noqa: F401
 from core.config import *  # noqa: F401,F403
 from core.core import *  # noqa: F401,F403
@@ -77,6 +77,8 @@ def md5(_str):
 
 
 def get_loop():
+    import asyncio
+
     try:
         loop = asyncio.get_event_loop()
     except RuntimeError:
@@ -90,30 +92,6 @@ def acggr_log_dir():
     from core.config import acggr_log_dir as _acggr_log_dir
 
     return _acggr_log_dir()
-
-
-def install_qfluentwidgets_notice_filter():
-    """Drop the import-time QFluentWidgets Pro notice without muting other prints."""
-    import builtins
-    import sys
-
-    current_print = builtins.print
-    if getattr(current_print, "_acggr_qfluent_notice_filter", False):
-        return
-
-    def filtered_print(*args, **kwargs):
-        output = kwargs.get("file")
-        if output is None or output is sys.stdout:
-            sep = kwargs.get("sep")
-            if sep is None:
-                sep = " "
-            text = sep.join(str(arg) for arg in args)
-            if "QFluentWidgets Pro is now released" in text and "qfluentwidgets.com/pages/pro" in text:
-                return
-        return current_print(*args, **kwargs)
-
-    filtered_print._acggr_qfluent_notice_filter = True
-    builtins.print = filtered_print
 
 
 # Install at kernel-import time so every entry surface is covered, not just

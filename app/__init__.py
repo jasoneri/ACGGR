@@ -18,7 +18,7 @@ import time
 # notice is printed at `qfluentwidgets.common.config` import time, and
 # `ui.core.theme` imports qfluentwidgets at module scope. Installing the
 # filter any later than this leaves the banner unavoidable on every launch.
-from core import install_qfluentwidgets_notice_filter
+from core._notice_filter import install_qfluentwidgets_notice_filter
 
 install_qfluentwidgets_notice_filter()
 
@@ -251,33 +251,54 @@ def merge_cgs_data_once():
                 stored_fingerprint = ""
             if stored_fingerprint == f"fp={fingerprint}":
                 return None
-        records = merge_cgs_record_history(cgs_conf_dir or cgs_record_db)
         qconfigs = (
             merge_cgs_qconfigs(cgs_conf_dir) if cgs_conf_dir is not None else None
         )
     except Exception:  # noqa: BLE001 - data backfill must never block startup
         from loguru import logger
 
-        logger.exception("[acggr] CGS data merge failed; next launch retries")
+        logger.exception("[acggr] CGS qconfig merge failed; next launch retries")
         return None
 
+    import threading
+
     merged_files = (qconfigs or {}).get("files") or []
-    snapshots = (records or {}).get("comfy_job_snapshots") or {}
-    try:
-        marker.write_text(
-            f"fp={fingerprint} "
-            f"at={time.strftime('%Y-%m-%d %H:%M:%S')} "
-            f"danbooru_inserted={(records or {}).get('danbooru', {}).get('inserted', 0)} "
-            f"snapshots_inserted={snapshots.get('inserted', 0)} "
-            f"snapshots_updated={snapshots.get('updated', 0)} "
-            f"qconfig_files={','.join(item['name'] for item in merged_files) or '-'}\n",
-            encoding="utf-8",
-        )
-    except OSError:
-        # A read-only config dir must not break startup; the merge is idempotent,
-        # so a retry next launch simply re-runs it.
-        pass
-    return {"records": records, "qconfigs": qconfigs}
+    record_source = cgs_conf_dir or cgs_record_db
+
+    def _write_merge_marker(records_payload):
+        snapshots = (records_payload or {}).get("comfy_job_snapshots") or {}
+        try:
+            marker.write_text(
+                f"fp={fingerprint} "
+                f"at={time.strftime('%Y-%m-%d %H:%M:%S')} "
+                f"danbooru_inserted={(records_payload or {}).get('danbooru', {}).get('inserted', 0)} "
+                f"snapshots_inserted={snapshots.get('inserted', 0)} "
+                f"snapshots_updated={snapshots.get('updated', 0)} "
+                f"qconfig_files={','.join(item['name'] for item in merged_files) or '-'}\n",
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
+    if record_source is not None:
+        def _bg_record_merge():
+            try:
+                records = merge_cgs_record_history(record_source)
+            except Exception:  # noqa: BLE001 - data backfill must never block startup
+                from loguru import logger
+
+                logger.exception("[acggr] CGS record merge failed; next launch retries")
+                return
+            _write_merge_marker(records)
+
+        threading.Thread(
+            target=_bg_record_merge,
+            name="CgsRecordMerge",
+            daemon=True,
+        ).start()
+    else:
+        _write_merge_marker(None)
+    return {"records": None, "qconfigs": qconfigs}
 
 
 def create_window(**kwargs):
@@ -290,14 +311,22 @@ def create_window(**kwargs):
 def prewarm_webengine(window):
     """Absorb QtWebEngine's one-time native-surface rebuild before ``show()``.
 
-    The first QWebEngineView that renders forces Qt to re-create the top-level HWND (~300 ms
-    blank window, lost DWM dark/mica attributes); the rebuild happens once per process
-    regardless of trigger or widget flags. Pre-warming (a throwaway view that has rendered)
-    is the only fix: later views then produce zero lifecycle events on the main window.
+    On Windows the rebuild is avoided outright: materialize the QWindow and pin its surface
+    to ``Direct3DSurface`` so later WebEngine views reuse it. Other platforms, or a window
+    without a handle, fall back to a throwaway rendered view plus the persisted profile.
 
     This MUST run between ``create_window`` and ``show()`` with the main window as parent, so
-    the one unavoidable rebuild happens while the window is invisible.
+    any one-time rebuild happens while the window is invisible.
     """
+    if sys.platform == "win32" and os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+        window.winId()
+        handle = window.windowHandle()
+        if handle is not None:
+            from PySide6.QtGui import QSurface
+
+            handle.setSurfaceType(QSurface.SurfaceType.Direct3DSurface)
+            return True
+
     from PySide6.QtCore import QEventLoop, QTimer, QUrl
     from PySide6.QtWebEngineWidgets import QWebEngineView
     from PySide6.QtWidgets import QApplication

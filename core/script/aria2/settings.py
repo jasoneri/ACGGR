@@ -4,9 +4,7 @@ from typing import Any
 
 import yaml
 
-from core.script import conf as script_conf
-from core.script.aria2.conf import normalize_proxy
-from core.script.aria2.lock import DEFAULT_RPC_PORT
+from core import conf as script_conf
 
 #: Rows kept in acggr's own ``download_history`` table.
 DEFAULT_HISTORY_LIMIT = 1000
@@ -27,11 +25,15 @@ def get_cgs_aria2_section(config_data: dict[str, Any] | None = None) -> dict[str
 
 
 def get_proxy(config_data: dict[str, Any] | None = None) -> str:
+    from core.script.aria2.conf import normalize_proxy
+
     return normalize_proxy(get_cgs_aria2_section(config_data).get("proxy"))
 
 
 def get_rpc_port(config_data: dict[str, Any] | None = None) -> int:
     """Fixed RPC port; a bad configured value is a config error, not a fallback."""
+    from core.script.aria2.lock import DEFAULT_RPC_PORT
+
     raw = get_cgs_aria2_section(config_data).get("rpc_port")
     if raw in (None, ""):
         return DEFAULT_RPC_PORT
@@ -92,6 +94,8 @@ def set_history_limit(value: object, *, config_data: dict[str, Any] | None = Non
 
 
 def set_proxy(proxy: object, *, config_data: dict[str, Any] | None = None) -> dict[str, Any]:
+    from core.script.aria2.conf import normalize_proxy
+
     data = dict(config_data) if config_data is not None else load_script_yaml()
     section = get_cgs_aria2_section(data)
     section["proxy"] = normalize_proxy(proxy)

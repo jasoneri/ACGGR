@@ -61,6 +61,9 @@ def i18n_dir() -> pathlib.Path:
     return _path.joinpath("i18n")
 
 
+_AVAILABLE_LANGUAGES_CACHE: dict[pathlib.Path, tuple] = {}
+
+
 def available_languages() -> tuple:
     """Language codes acggr ships wording for.
 
@@ -69,7 +72,13 @@ def available_languages() -> tuple:
     carries translation IDs, so nothing is "free" the way a source-language
     catalogue would be.
     """
-    return tuple(sorted(p.stem for p in i18n_dir().glob("*.yml")))
+    target_dir = i18n_dir()
+    cached = _AVAILABLE_LANGUAGES_CACHE.get(target_dir)
+    if cached is not None:
+        return cached
+    langs = tuple(sorted(p.stem for p in target_dir.glob("*.yml")))
+    _AVAILABLE_LANGUAGES_CACHE[target_dir] = langs
+    return langs
 
 
 def supported_languages() -> tuple:

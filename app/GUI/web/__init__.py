@@ -2,32 +2,39 @@ from __future__ import annotations
 
 import base64
 import pathlib as p
+from typing import TYPE_CHECKING
 
-import httpx
-from PySide6.QtCore import Qt, QTimer, qtTrId, QRectF, QUrl
+from PySide6.QtCore import Qt, qtTrId, QRectF, QUrl
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QStackedWidget, QVBoxLayout
-from ui.qfluent.components.accent_tabs import (
-    AccentTabBar, AccentTabItem, current_tab_theme_name,
-)
 from qfluentwidgets import (
     BodyLabel, IndeterminateProgressBar, InfoBar, InfoBarPosition,
     TabBar, TabCloseButtonDisplayMode, TabItem,
 )
 
+from ui.qfluent.components.accent_tabs import (
+    AccentTabBar, AccentTabItem, current_tab_theme_name,
+)
+
+if TYPE_CHECKING:
+    import httpx
+
 from core import ori_path
 from core.config import conf_dir
 from core.script.aria2.lock import read_instance
-from core.website.preprocess_script import ReleaseAssetCache, _ensure_data_client
 from ui.async_task import AsyncTaskManager, TaskConfig
 from ui.core.theme import CustTheme, theme_mgr
-from ui.core.theme.qss_template import read_templated_qss_tokens, render_templated_qss_section
+from ui.core.theme.qss_template import (
+    read_templated_qss_tokens,
+    render_templated_qss_section,
+)
 
 ARIANG_HTML_NAME = "AriaNg.html"
 ARIANG_CACHE_TTL_HOURS = 168
 ARIANG_RPC_COMMAND_PATH = "#!/settings/rpc/set"
 ARIANG_TAB_KEY = "ariang"
 _DOWNLOAD_TASK_ID = "ariang_page_download"
+_REFRESH_TASK_ID = "ariang_page_refresh"
 _ENGINE_TASK_ID = "ariang_engine_ensure"
 SERVICE_TAB_PREFIX = "svc:"
 WEB_TAB_WIDTH = 148
@@ -51,42 +58,31 @@ def service_tab_key(service_name: str) -> str:
     return f"{SERVICE_TAB_PREFIX}{str(service_name or '').strip()}"
 
 
-def premount_web_shell(window) -> None:
-    """A: build the light Web shell on the first idle tick after ``show()``.
-
-    ``prewarm_webengine()`` runs a nested QEventLoop before ``window.show()``;
-    it consumes a plain 0ms QTimer early (offscreen probe output:
-    ``AFTER_PREWARM visible False fired [('web', False)]``). Re-queue until the
-    window is actually visible, then materialize once. First-visit work lives in
-    ``WebInterface.showEvent`` and must never run on this pre-mount path.
-    """
-    if not window.isVisible():
-        QTimer.singleShot(0, window, lambda: premount_web_shell(window))
-        return
-    window._materialize_interface("web")
-
-
-class AriaNgReleaseAsset(ReleaseAssetCache):
-    """AriaNg AllInOne page from the upstream preset release, cached at conf_dir."""
-
-    def __init__(self, data_client: httpx.AsyncClient, progress_callback=None):
-        from core.core import ManagedAsset
-
-        super().__init__(
-            name="ariang", db_path=conf_dir.joinpath(ARIANG_HTML_NAME),
-            download_urls=ManagedAsset("index.html").urls, data_client=data_client,
-            progress_callback=progress_callback, timeout=60, cache_ttl_hours=ARIANG_CACHE_TTL_HOURS,
-        )
-
-
-def _download_ariang_task():
+def _download_ariang_task(progress_callback=None):
     """AsyncTask thread body: fetch the AriaNg page from the preset release."""
     import asyncio
 
+    from core.core import ManagedAsset
+    from core.website.preprocess_script import ReleaseAssetCache, _ensure_data_client
+
+    class AriaNgReleaseAsset(ReleaseAssetCache):
+        """AriaNg AllInOne page from the upstream preset release, cached at conf_dir."""
+
+        def __init__(self, data_client: httpx.AsyncClient, progress_callback=None):
+            super().__init__(
+                name="ariang", db_path=conf_dir.joinpath(ARIANG_HTML_NAME),
+                download_urls=ManagedAsset("index.html").urls, data_client=data_client,
+                progress_callback=progress_callback, timeout=60,
+                cache_ttl_hours=ARIANG_CACHE_TTL_HOURS,
+            )
+
     async def _run():
+        html_path = conf_dir.joinpath(ARIANG_HTML_NAME)
+        if html_path.is_file() and html_path.stat().st_size == 0:
+            html_path.unlink(missing_ok=True)
         client = _ensure_data_client()
         try:
-            return await AriaNgReleaseAsset(client).ensure()
+            return await AriaNgReleaseAsset(client, progress_callback=progress_callback).ensure()
         finally:
             await client.aclose()
 
@@ -104,8 +100,12 @@ def build_ariang_url(record) -> QUrl:
     return base
 
 
+def _has_usable_cache(path: p.Path) -> bool:
+    return path.is_file() and path.stat().st_size > 0
+
+
 def _is_cache_fresh(path: p.Path) -> bool:
-    if not path.exists():
+    if not _has_usable_cache(path):
         return False
     from datetime import datetime, timedelta
 
@@ -152,6 +152,7 @@ class WebInterface(QFrame):
         self._profile = None
         self._ariang_host = None
         self._ariang_html_loaded = False
+        self._download_progress_text = ""
         self._service_tabs: dict[str, QFrame] = {}
         self._setup_ui()
         self._render_ariang_state()
@@ -293,9 +294,10 @@ class WebInterface(QFrame):
             self._render_state_message(show_progress=False, message=self._connection_text())
             return
         if self._task_mgr.is_task_running(_DOWNLOAD_TASK_ID):
-            self._render_state_message(show_progress=True, message=qtTrId("aria2.ariang.downloading"))
+            message = self._download_progress_text or qtTrId("aria2.ariang.downloading")
+            self._render_state_message(show_progress=True, message=message)
             return
-        if _is_cache_fresh(conf_dir.joinpath(ARIANG_HTML_NAME)):
+        if _has_usable_cache(conf_dir.joinpath(ARIANG_HTML_NAME)):
             self._render_state_message(show_progress=False, message=self._connection_text())
             return
         self._render_state_message(
@@ -375,35 +377,42 @@ class WebInterface(QFrame):
                 host.load_home()
             except Exception:
                 continue
-        # Race fix, scoped to this callback: _on_download_ok (or the fresh cache path in
-        # _maybe_start_first_download) owns building the AriaNg embed. Here we only replay
-        # an ALREADY built host once, so a page loaded before the engine still gets the RPC
-        # set command from the now-readable record.
+        # Race fix, scoped to this callback: _on_download_ok (or the cache-first path in
+        # _maybe_start_first_download) owns building the AriaNg embed. Only reload an
+        # ALREADY built host when the target RPC URL actually changed (e.g. built while
+        # engine was down or port/secret changed).
         ariang = self._ariang_host
-        if ariang is not None and not getattr(self, "_ariang_engine_replayed", False):
+        if ariang is not None:
             try:
-                ariang.home_url = build_ariang_url(read_instance())
-                ariang.load_home()
+                target_url = build_ariang_url(read_instance())
+                if ariang.home_url != target_url:
+                    ariang.home_url = target_url
+                    ariang.load_home()
             except Exception:
-                pass  # keep the flag unset so a later ready can retry
+                pass
             else:
                 self._ariang_engine_replayed = True
-        self._render_state_message(show_progress=False, message=self._connection_text())
+        self._render_ariang_state()
 
     def _on_engine_error(self, _error: str) -> None:
-        self._render_state_message(show_progress=False, message=self._connection_text())
+        self._render_ariang_state()
 
     def _maybe_start_first_download(self):
         if self._ariang_host is not None:
             return
+        html_path = conf_dir.joinpath(ARIANG_HTML_NAME)
+        if _has_usable_cache(html_path):
+            self._build_ariang_embed()
+            if not _is_cache_fresh(html_path):
+                self._schedule_background_refresh()
+            return
         if self._task_mgr.is_task_running(_DOWNLOAD_TASK_ID):
             self._render_ariang_state()
             return
-        if _is_cache_fresh(conf_dir.joinpath(ARIANG_HTML_NAME)):
-            self._build_ariang_embed()
-            return
+        self._download_progress_text = ""
         config = TaskConfig(
             task_func=_download_ariang_task,
+            progress_callback=self._on_download_progress,
             success_callback=self._on_download_ok,
             error_callback=self._on_download_error,
             tooltip_title="",
@@ -415,11 +424,58 @@ class WebInterface(QFrame):
         self._task_mgr.execute_task(_DOWNLOAD_TASK_ID, config)
         self._render_ariang_state()
 
+    def _schedule_background_refresh(self) -> None:
+        """Silently refresh expired AriaNg cache in the background (SWR)."""
+        if self._task_mgr.is_task_running(_REFRESH_TASK_ID):
+            return
+        config = TaskConfig(
+            task_func=_download_ariang_task,
+            success_callback=self._on_refresh_ok,
+            error_callback=self._on_refresh_error,
+            tooltip_title="",
+            show_success_info=False,
+            show_error_info=False,
+            show_tooltip=False,
+            tooltip_parent=None,
+        )
+        self._task_mgr.execute_task(_REFRESH_TASK_ID, config)
+
+    def _on_refresh_ok(self, _result) -> None:
+        # ReleaseAssetCache atomically replaces the file for the next launch;
+        # keep the live AriaNg view undisturbed.
+        return
+
+    def _on_refresh_error(self, _error: str) -> None:
+        return
+
+    def _on_download_progress(self, progress: str) -> None:
+        if self._ariang_host is not None:
+            return
+        detail = str(progress or "").strip()
+        base = qtTrId("aria2.ariang.downloading")
+        self._download_progress_text = f"{base}\n{detail}" if detail else base
+        self._render_state_message(show_progress=True, message=self._download_progress_text)
+
     # --- results ----------------------------------------------------------
 
     def _on_download_ok(self, result):
+        self._download_progress_text = ""
         path = p.Path(str(result.db_path))
-        if not path.exists():
+        if not (path.exists() and path.stat().st_size > 0):
+            if not getattr(result, "ready", False):
+                from ui.async_task import summarize_error_message
+
+                errors = getattr(result, "errors", ()) or ()
+                detail = "; ".join(str(err) for err in errors if err)
+                summary = summarize_error_message(detail or "AriaNg download returned ready=False")
+                message = qtTrId("aria2.ariang.download_failed").format(error=summary)
+                self._render_state_message(show_progress=False, message=message)
+                InfoBar.error(
+                    title="", content=message,
+                    orient=Qt.Orientation.Horizontal, isClosable=True, position=InfoBarPosition.BOTTOM,
+                    duration=-1, parent=self,
+                )
+                return
             self._render_state_message(
                 show_progress=False,
                 message=qtTrId("aria2.ariang.file_missing").format(path=path),
@@ -430,6 +486,7 @@ class WebInterface(QFrame):
     def _on_download_error(self, error: str):
         from ui.async_task import summarize_error_message
 
+        self._download_progress_text = ""
         self._render_ariang_state()
         InfoBar.error(
             title="", content=qtTrId("aria2.ariang.download_failed").format(error=summarize_error_message(error)),

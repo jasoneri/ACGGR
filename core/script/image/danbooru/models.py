@@ -6,7 +6,7 @@ from typing import Iterable, Optional
 from urllib.parse import urlsplit
 
 from core.config.qc import acggr_cfg
-from core.network.doh import dns_stub_endpoint, dns_stub_server, normalize_doh_url
+from core.network.doh_policy import dns_stub_endpoint, dns_stub_server, normalize_doh_url
 from core.script import conf as script_conf, folder_sub
 
 from .constants import (

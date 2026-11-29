@@ -4,7 +4,7 @@ from PySide6.QtCore import qtTrId
 from qfluentwidgets import FluentIcon as FIF, LineEdit
 
 from core.config import DEFAULT_REDIS_CONF
-from core.script import conf as script_conf
+from core import conf as script_conf
 from ui.qfluent.components.elided_card import ElidedGroupHeaderCardWidget
 
 #: Redis default endpoint text, ``host:port`` -- the form the row edits.

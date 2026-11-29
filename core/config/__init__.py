@@ -45,6 +45,8 @@ def acggr_log_file() -> p.Path:
 
 
 yaml.warnings({'YAMLLoadWarning': False})
+_YAML_SAFE_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+_YAML_FULL_LOADER = getattr(yaml, "CFullLoader", yaml.FullLoader)
 
 #: The redis endpoint used when ``conf.yml`` says nothing. Redis is an external
 #: optional service (see ``core.script.redis_reachable``), so its address is a
@@ -104,7 +106,7 @@ def is_default_conf(path) -> bool:
     line wrapping) of the same values still counts as untouched.
     """
     try:
-        return yaml.safe_load(p.Path(path).read_text(encoding="utf-8")) == DEFAULT_CONF_PAYLOAD
+        return yaml.load(p.Path(path).read_text(encoding="utf-8"), Loader=_YAML_SAFE_LOADER) == DEFAULT_CONF_PAYLOAD
     except (OSError, yaml.YAMLError, UnicodeDecodeError):
         return False
 
@@ -251,8 +253,20 @@ class Conf(BaseConf):
         # After the default file exists, so a leftover ``conf_img.yml`` folds into a
         # complete file instead of defining a partial schema of its own.
         migrate_legacy_conf()
+        try:
+            file_mtime_ns = self.file.stat().st_mtime_ns
+        except OSError:
+            file_mtime_ns = None
+        if (
+            getattr(self, "_init_file", None) == self.file
+            and getattr(self, "_init_mtime_ns", None) == file_mtime_ns
+            and file_mtime_ns is not None
+            and self.cookies is not None
+        ):
+            return
         with open(self.file, 'r', encoding='utf-8') as fp:
-            yml_config = yaml.load(fp.read(), Loader=yaml.FullLoader) or {}
+            yml_config = yaml.load(fp.read(), Loader=_YAML_FULL_LOADER) or {}
+        raw_snapshot = dict(yml_config)
         for section_name in _DEFAULTED_SECTIONS:
             yml_config = self._merge_section_defaults(yml_config, DEFAULT_CONF_SECTIONS, section_name)
         # Foreign top-level keys are dropped, not adopted: ``conf.yml`` is
@@ -309,6 +323,31 @@ class Conf(BaseConf):
         if self.proxies is None:
             self.proxies = []
         self.cookies = ConfCookie()
+        try:
+            final_mtime_ns = self.file.stat().st_mtime_ns
+        except OSError:
+            final_mtime_ns = None
+        self._init_file = self.file
+        self._init_mtime_ns = final_mtime_ns
+        if not dirty and final_mtime_ns is not None:
+            self._yaml_snapshot = (self.file, final_mtime_ns, raw_snapshot)
+        else:
+            self._yaml_snapshot = None
+
+    def load_yaml_snapshot(self) -> dict:
+        """Return ``conf.yml`` mapping, reusing cached state while mtime matches."""
+        try:
+            mtime_ns = self.file.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = None
+        cached = getattr(self, "_yaml_snapshot", None)
+        if cached is not None and cached[0] == self.file and cached[1] == mtime_ns and mtime_ns is not None:
+            return dict(cached[2])
+        with open(self.file, "r", encoding="utf-8") as fp:
+            data = yaml.load(fp.read(), Loader=_YAML_SAFE_LOADER) or {}
+        if mtime_ns is not None:
+            self._yaml_snapshot = (self.file, mtime_ns, dict(data))
+        return dict(data)
 
     def update(self, **kwargs):
         """Persist ``kwargs`` (plus every other field) to ``conf.yml``.
@@ -339,6 +378,8 @@ class Conf(BaseConf):
         self.file.write_text(
             yaml.dump(props, allow_unicode=True, sort_keys=False), encoding="utf-8",
         )
+        self._yaml_snapshot = None
+        self._init_mtime_ns = None
 
 
 #: Compatibility alias — the script layer and ``core.config.qc`` still spell it

@@ -10,9 +10,6 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Qt, Signal, Slot, qtTrId
 from PySide6.QtWidgets import QApplication, QWidget
-from qfluentwidgets import InfoBar, InfoBarPosition
-
-from ui.core.font import font_color
 
 
 def install_gui_exception_hook(*, logger, fallback_hook: OriginalExceptionHook | None = None):
@@ -197,6 +194,8 @@ class GuiExceptionCoordinator:
 
 class InfoBarExceptionPresenter:
     def __call__(self, record: GuiExceptionRecord, target: QWidget):
+        from qfluentwidgets import InfoBar, InfoBarPosition
+
         InfoBar.error(
             title="",
             content=qtTrId("common.error.log_detail").format(
@@ -215,6 +214,8 @@ class SpiderGuiExceptionPresenter:
         self._guidance_text = guidance_text
 
     def __call__(self, record: GuiExceptionRecord, _target: QWidget):
+        from ui.core.font import font_color
+
         headline = font_color(record.summary, cls="theme-err", size=4)
         guidance = font_color(
             f"<br>{self._guidance_text} <br>[{record.log_path}]<br>",

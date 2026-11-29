@@ -1,10 +1,14 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer, QUrl, Signal
-from PySide6.QtWidgets import QFrame, QVBoxLayout
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal, qtTrId
+from PySide6.QtWidgets import QFrame, QStackedWidget, QVBoxLayout
+from qfluentwidgets import BodyLabel, IndeterminateProgressRing
 
 from ui.core.browser.aria2_bridge import Aria2PageBridge
 from ui.core.browser.devtools import DevToolsToggle
+
+_CONTENT_SCHEDULE_DELAY_MS = 20
+_LOADING_FALLBACK_TIMEOUT_MS = 8000
 
 
 class _InertChromeStub:
@@ -30,6 +34,32 @@ class ServiceTabHost(QFrame):
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(0)
+
+        self._content_stack = QStackedWidget(self)
+        self._layout.addWidget(self._content_stack, 1)
+
+        self._loading_page = QFrame(self._content_stack)
+        loading_layout = QVBoxLayout(self._loading_page)
+        loading_layout.setContentsMargins(24, 20, 24, 20)
+        loading_layout.setSpacing(12)
+        loading_layout.addStretch(1)
+        self._loading_ring = IndeterminateProgressRing(self._loading_page, start=True)
+        self._loading_ring.setFixedSize(42, 42)
+        self._loading_ring.setStrokeWidth(4)
+        self._loading_ring.aniGroup.setCurrentTime(450)
+        self._loading_label = BodyLabel(qtTrId("common.task.please_wait"), self._loading_page)
+        self._loading_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        loading_layout.addWidget(self._loading_ring, 0, Qt.AlignmentFlag.AlignHCenter)
+        loading_layout.addWidget(self._loading_label, 0, Qt.AlignmentFlag.AlignHCenter)
+        loading_layout.addStretch(1)
+        self._content_stack.addWidget(self._loading_page)
+        self._content_stack.setCurrentWidget(self._loading_page)
+
+        self._initial_view_shown = False
+        self._loading_timeout_timer = QTimer(self)
+        self._loading_timeout_timer.setSingleShot(True)
+        self._loading_timeout_timer.setInterval(_LOADING_FALLBACK_TIMEOUT_MS)
+        self._loading_timeout_timer.timeout.connect(self._show_view)
 
         # Light shell only. The QWebEngine carrier is built by ensure_content() on the next
         # event-loop tick, after window_factory returned and the controller stored home_url.
@@ -61,7 +91,7 @@ class ServiceTabHost(QFrame):
         if self._content_ready or self._content_scheduled or self._shutdown_done:
             return
         self._content_scheduled = True
-        QTimer.singleShot(0, self, self.ensure_content)
+        QTimer.singleShot(_CONTENT_SCHEDULE_DELAY_MS, self, self.ensure_content)
 
     def ensure_content(self) -> None:
         """Build the QWebEngine carrier once, then replay the latest home_url."""
@@ -85,9 +115,10 @@ class ServiceTabHost(QFrame):
         # self.window().updateFrameless() from its constructor, so building a tab inside the
         # interface re-computes the MAIN window's frameless geometry and the window ends up
         # hidden. A tab is a layout-managed child; it has no frameless chrome of its own.
-        self.view = QWebEngineView(self)
-        self._layout.addWidget(self.view, 1)
+        self.view = QWebEngineView(self._content_stack)
+        self._content_stack.addWidget(self.view)
         self.view.setPage(CustomWebEnginePage(self.profile, self.view))
+        self.view.loadFinished.connect(self._on_view_load_finished)
         # F12 devtools for embedded tabs too: the carrier is a layout child of
         # the main window, so the shortcut must be scoped to it
         # (WidgetWithChildrenShortcut) and not steal F12 from other interfaces.
@@ -112,7 +143,20 @@ class ServiceTabHost(QFrame):
         # The URL may have been set by the controller after window_factory
         # returned (or by reload_service_window after a storage-dir change).
         # Loading here is the replay: the bridge now has a real page to inject.
+        self._loading_timeout_timer.start()
         self.load_home()
+
+    def _on_view_load_finished(self, _ok: bool) -> None:
+        self._show_view()
+
+    def _show_view(self) -> None:
+        if self._shutdown_done:
+            return
+        self._loading_timeout_timer.stop()
+        self._loading_ring.stop()
+        if self.view is not None and not self._initial_view_shown:
+            self._initial_view_shown = True
+            self._content_stack.setCurrentWidget(self.view)
 
     def load_home(self) -> None:
         if self.view is None:
@@ -121,6 +165,8 @@ class ServiceTabHost(QFrame):
             # replays it as soon as the view exists.
             self.schedule_content()
             return
+        if not self._initial_view_shown:
+            self._loading_timeout_timer.start()
         self.page_runtime.prepare_navigation()
         self.aria2_bridge.refresh()
         self.view.load(self.home_url)
@@ -135,6 +181,8 @@ class ServiceTabHost(QFrame):
         if getattr(self, "_shutdown_done", False):
             return
         self._shutdown_done = True
+        self._loading_timeout_timer.stop()
+        self._loading_ring.stop()
         for attr in ("aria2_bridge", "page_runtime", "window_mode", "download_controller", "dev_tools"):
             target = getattr(self, attr, None)
             release = getattr(target, "shutdown", None)

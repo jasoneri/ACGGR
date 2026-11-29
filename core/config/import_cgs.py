@@ -19,7 +19,6 @@ import hashlib
 import os
 import pathlib as p
 import shutil
-import sqlite3
 import sys
 import tempfile
 import time
@@ -139,6 +138,10 @@ def _record_db_target(acggr_dir: p.Path | str | None) -> p.Path:
     return (p.Path(acggr_dir) if acggr_dir is not None else _acggr_conf_dir()) / "record.db"
 
 
+_CGS_CONF_DIR_CACHE: dict[tuple[p.Path, ...], p.Path | None] = {}
+_CGS_RECORD_DB_CACHE: dict[tuple[p.Path, ...], p.Path | None] = {}
+
+
 def find_cgs_conf_dir() -> p.Path | None:
     """Locate an existing CGS config directory, or ``None`` when absent.
 
@@ -146,13 +149,19 @@ def find_cgs_conf_dir() -> p.Path | None:
     actually holds at least one of the artefacts this module imports, so a
     leftover empty ``CGS`` folder is not mistaken for an importable install.
     """
-    for candidate in _candidate_cgs_dirs():
+    candidates = tuple(_candidate_cgs_dirs())
+    if candidates in _CGS_CONF_DIR_CACHE:
+        return _CGS_CONF_DIR_CACHE[candidates]
+    found = None
+    for candidate in candidates:
         try:
             if candidate.is_dir() and _has_importable_source(candidate):
-                return candidate
+                found = candidate
+                break
         except OSError:
             continue
-    return None
+    _CGS_CONF_DIR_CACHE[candidates] = found
+    return found
 
 
 def find_cgs_record_db() -> p.Path | None:
@@ -164,14 +173,20 @@ def find_cgs_record_db() -> p.Path | None:
     install whose config was deleted can still carry history. The LocalAppData/python/CGS
     fallback covers CGS launched from source.
     """
-    for candidate in _candidate_cgs_dirs():
+    candidates = tuple(_candidate_cgs_dirs())
+    if candidates in _CGS_RECORD_DB_CACHE:
+        return _CGS_RECORD_DB_CACHE[candidates]
+    found = None
+    for candidate in candidates:
         db = candidate / "record.db"
         try:
             if db.is_file():
-                return db
+                found = db
+                break
         except OSError:
             continue
-    return None
+    _CGS_RECORD_DB_CACHE[candidates] = found
+    return found
 
 
 def merge_cgs_danbooru_history(
@@ -189,6 +204,7 @@ def merge_cgs_danbooru_history(
     second generic ``identity_md5_table`` for its non-danbooru sites, but Acggr
     has no reader for that key space, so only the danbooru table travels.
     """
+    import sqlite3
     from core.script.image.danbooru.constants import DANBOORU_SQL_TABLE
 
     source = _resolve_record_db(cgs_dir)
@@ -285,6 +301,7 @@ def merge_cgs_comfy_snapshots(
     (tag_groups_json / preview_json / updated_at). Status, dismissal and the prompt are live
     Acggr state, never overwritten. Source is read-only.
     """
+    import sqlite3
     from core.sql import comfy_job_snapshots
 
     source = _resolve_record_db(cgs_dir)

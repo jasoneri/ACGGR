@@ -24,7 +24,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Iterator
 
-import psutil
 from loguru import logger
 
 from core.script.aria2.bootstrap import resolve_aria2_layout
@@ -246,12 +245,16 @@ def rpc_shutdown(host: str, port: int, secret: str, *, timeout_s: float = 2.0) -
 
 
 def pid_alive(pid: int | None) -> bool:
+    import psutil
+
     if pid is None or pid <= 0:
         return False
     return psutil.pid_exists(pid)
 
 
 def pid_runs_aria2(pid: int) -> bool:
+    import psutil
+
     if pid <= 0 or not psutil.pid_exists(pid):
         return False
     try:
@@ -336,6 +339,8 @@ def live_other_clients(exclude_pid: int) -> tuple[int, ...]:
     reclaimed. Getting this backwards shuts the daemon down underneath an
     idle second acggr window the moment the owner exits.
     """
+    import psutil
+
     clients_dir = ARIA2_LAYOUT.clients_dir
     if not clients_dir.exists():
         return ()

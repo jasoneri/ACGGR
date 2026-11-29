@@ -11,10 +11,9 @@ import shutil
 from loguru import logger
 from qfluentwidgets import QConfig, ConfigItem, RangeConfigItem, RangeValidator, Theme, qconfig
 
-from core.config import ScriptConf, conf_dir, qconfig_dir
+from core.config import conf_dir, qconfig_dir
 from core.config.history import MRUHistory
 from core.network.doh_policy import normalize_doh_url
-from core.script.entry_migrate import move_entry_identity
 from deploy import Env
 
 
@@ -40,8 +39,14 @@ def _strip_shared_theme_section(path):
     try:
         if not path.exists():
             return
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw_text = path.read_text(encoding="utf-8")
+    except OSError:
+        return
+    if "QFluentWidgets" not in raw_text:
+        return
+    try:
+        payload = json.loads(raw_text)
+    except ValueError:
         return
     if not isinstance(payload, dict) or "QFluentWidgets" not in payload:
         return
@@ -50,7 +55,9 @@ def _strip_shared_theme_section(path):
 
 
 def _default_danbooru_view_ratio() -> int:
-    danbooru_config = getattr(ScriptConf(), "danbooru", {}) or {}
+    import core
+
+    danbooru_config = getattr(core.conf, "danbooru", {}) or {}
     return int(danbooru_config.get("view_ratio") or 65)
 
 
@@ -273,9 +280,12 @@ class CbgConfig(_NoSharedThemeSection):
     generatedPaths = ConfigItem("History", "GeneratedPaths", [], restart=False)
 
 
-cbg_cfg = CbgConfig()
-_strip_shared_theme_section(_qconfig_path("qc_cbg.json"))
-qconfig.load(_qconfig_path("qc_cbg.json"), cbg_cfg)
+def _build_cbg_cfg() -> CbgConfig:
+    cfg = CbgConfig()
+    _strip_shared_theme_section(_qconfig_path("qc_cbg.json"))
+    qconfig.load(_qconfig_path("qc_cbg.json"), cfg)
+    _restore_primary_qconfig()
+    return cfg
 
 
 class PawchiveConfig(_NoSharedThemeSection):
@@ -312,11 +322,16 @@ class PawchiveConfig(_NoSharedThemeSection):
             return list(self._cfg.favoriteAuthors.value or [])
 
 
-pawchive_cfg = PawchiveConfig()
-move_entry_identity()
-_strip_shared_theme_section(_qconfig_path("qc_pawchive.json"))
-qconfig.load(_qconfig_path("qc_pawchive.json"), pawchive_cfg)
-pawchive_cfg.fav = PawchiveConfig.Favorites(pawchive_cfg)
+def _build_pawchive_cfg() -> PawchiveConfig:
+    from core.script.entry_migrate import move_entry_identity
+
+    cfg = PawchiveConfig()
+    move_entry_identity()
+    _strip_shared_theme_section(_qconfig_path("qc_pawchive.json"))
+    qconfig.load(_qconfig_path("qc_pawchive.json"), cfg)
+    cfg.fav = PawchiveConfig.Favorites(cfg)
+    _restore_primary_qconfig()
+    return cfg
 
 
 class DanbooruConfig(_NoSharedThemeSection):
@@ -328,7 +343,7 @@ class DanbooruConfig(_NoSharedThemeSection):
     searchExtra = ConfigItem("Search", "SearchExtra", [], restart=False)
     searchFavorites = ConfigItem("Search", "Favorites", {}, restart=False)
     searchFavoritesTranslateMap = ConfigItem("Search", "FavoritesTranslateMap", {}, restart=False)
-    view_ratio = RangeConfigItem("Viewer", "ViewRatio", _default_danbooru_view_ratio(), RangeValidator(30, 85), restart=False)
+    view_ratio = RangeConfigItem("Viewer", "ViewRatio", _default_danbooru_view_ratio(), RangeValidator(30, 100), restart=False)
     # viewer 显示清晰度档位：auto=按实测网速自适应选原图/缩略图，on=恒用原图，off=恒用缩略图。
     viewerSourceMode = ConfigItem("Viewer", "SourceMode", "auto", restart=False)
     #: 网格列表隐藏「不可预览」条目（无受支持原图 / 无可播视频 / 无静态预览件）。
@@ -653,27 +668,37 @@ class DanbooruConfig(_NoSharedThemeSection):
             return {group_name: list(tags) for group_name, tags in normalized_payload.items()}
 
 
-danbooru_cfg = DanbooruConfig()
-_strip_shared_theme_section(_qconfig_path("qc_danbooru.json"))
-qconfig.load(_qconfig_path("qc_danbooru.json"), danbooru_cfg)
-danbooru_cfg.fav = DanbooruConfig.Favorites(danbooru_cfg)
-danbooru_cfg._normalize_search_favorites_value()
+def _build_danbooru_cfg() -> DanbooruConfig:
+    cfg = DanbooruConfig()
+    _strip_shared_theme_section(_qconfig_path("qc_danbooru.json"))
+    qconfig.load(_qconfig_path("qc_danbooru.json"), cfg)
+    cfg.fav = DanbooruConfig.Favorites(cfg)
+    cfg._normalize_search_favorites_value()
+    _restore_primary_qconfig()
+    return cfg
 
 
 def _restore_primary_qconfig() -> None:
-    """Point ``qconfig`` back at ``qc.json`` after the secondary loads.
+    """Point ``qconfig`` back at ``qc.json`` after any secondary load.
 
     ``qconfig.load(file, cfg)`` rebinds the module-level singleton to the cfg it
-    was last given, so after the four loads above it owns the *danbooru* config.
-    Every ``qconfig.set(..., save=True)`` -- theme mode, theme colour, font
-    families -- then writes into ``qc_danbooru.json``, which
-    ``_NoSharedThemeSection.toDict`` strips of exactly that section: the write
-    is silently discarded and the theme never persists.
-
-    Re-binding here makes ``qc.json`` the single writer again, which is what the
-    ``_NoSharedThemeSection`` docstring above already assumes.
+    was last given. Restoring ``acggr_cfg`` keeps ``qc.json`` as the single
+    writer for shared ``QFluentWidgets`` theme/font items.
     """
     qconfig._cfg = acggr_cfg
 
 
-_restore_primary_qconfig()
+_LAZY_CFGS = {
+    "cbg_cfg": _build_cbg_cfg,
+    "pawchive_cfg": _build_pawchive_cfg,
+    "danbooru_cfg": _build_danbooru_cfg,
+}
+
+
+def __getattr__(name: str):
+    builder = _LAZY_CFGS.get(name)
+    if builder is not None:
+        value = builder()
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

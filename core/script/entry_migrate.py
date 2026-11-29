@@ -17,6 +17,7 @@ MOVES = (
 )
 
 CURRENT_CONF_FILE = "conf.yml"
+_ENTRY_IDENTITY_MIGRATED = False
 
 
 def _target(kind: str, *, legacy: bool = False) -> str:
@@ -49,7 +50,11 @@ def _move_conf_section() -> bool:
     conf_file = conf_dir.joinpath(CURRENT_CONF_FILE)
     if not conf_file.exists():
         return False
-    data = yaml.load(conf_file.read_text(encoding="utf-8"), Loader=yaml.FullLoader) or {}
+    raw_text = conf_file.read_text(encoding="utf-8")
+    if legacy_section not in raw_text:
+        return False
+    loader = getattr(yaml, "CFullLoader", yaml.FullLoader)
+    data = yaml.load(raw_text, Loader=loader) or {}
     section = data.get(legacy_section)
     if section is None or current_section in data:
         return False
@@ -81,8 +86,11 @@ async def move_redis_queue(client) -> bool:
     return False
 
 
-def move_entry_identity() -> list[str]:
+def move_entry_identity(*, force: bool = False) -> list[str]:
     """Move on-disk identity to the current site name. Idempotent."""
+    global _ENTRY_IDENTITY_MIGRATED
+    if _ENTRY_IDENTITY_MIGRATED and not force:
+        return []
     moved = []
     if _move_qconfig_file():
         moved.append(_target("qconfig_file"))
@@ -90,4 +98,5 @@ def move_entry_identity() -> list[str]:
         moved.append(_target("config_section"))
     if _move_temp_file("avatar_cache"):
         moved.append(_target("avatar_cache"))
+    _ENTRY_IDENTITY_MIGRATED = True
     return moved

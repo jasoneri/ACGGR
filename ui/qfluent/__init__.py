@@ -5,14 +5,24 @@ from qfluentwidgets import (
     Action, RoundMenu, FluentIcon,
 )
 
-from .components import *
-
 __all__ = [
     'MonkeyPatch',
     'CustomFlyout', 'CustomInfoBar',
     'RangeCalendar',
     'AcggrIcon',
 ]
+
+_LAZY_EXPORTS = frozenset({'CustomFlyout', 'CustomInfoBar', 'RangeCalendar', 'AcggrIcon'})
+
+
+def __getattr__(name):
+    """Resolve the component re-exports on first access, then cache them."""
+    if name in _LAZY_EXPORTS:
+        from . import components
+        value = getattr(components, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _exec_menu(menu, event):

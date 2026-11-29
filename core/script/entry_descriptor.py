@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from core.website.pawchive import DEFAULT_PAWCHIVE_SAVE_PATH
+from deploy import Env
+
+DEFAULT_PAWCHIVE_SAVE_PATH = str(Env.default_acggr_path.joinpath("pawchive"))
 
 #: Redis queue key the pawchive entry pushes into / pops from.
 #:

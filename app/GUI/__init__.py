@@ -4,6 +4,7 @@ import pathlib
 import os
 import threading
 import time
+import typing as t
 
 from PySide6 import QtWidgets
 from PySide6.QtWidgets import (
@@ -12,9 +13,9 @@ from PySide6.QtWidgets import (
     QSizePolicy, QCompleter, QFileDialog, QTextEdit, QVBoxLayout, QStackedWidget,
     QWidget, QSpinBox,
 )
-from PySide6.QtCore import QCoreApplication, QRect, QSize, Qt, QTimer, qtTrId
+from PySide6.QtCore import QCoreApplication, QEventLoop, QRect, QSize, Qt, QTimer, qtTrId
 from PySide6.QtGui import QColor, QIcon
-from core import install_qfluentwidgets_notice_filter
+from core._notice_filter import install_qfluentwidgets_notice_filter
 
 install_qfluentwidgets_notice_filter()
 
@@ -22,28 +23,29 @@ from qfluentwidgets import (
     NavigationItemPosition, FluentWindow, qrouter,
     LineEdit, PasswordLineEdit,
     FluentIcon as FIF, InfoBar, InfoBarPosition,
-    PushButton, ScrollArea, SpinBox, ComboBox,
+    PushButton, ScrollArea, SpinBox, ComboBox, BodyLabel, IndeterminateProgressRing,
     PrimaryPushSettingCard, SwitchButton, TabCloseButtonDisplayMode, Theme,
 )
 from qfluentwidgets.components.widgets.spin_box import SpinBoxBase
 
-from core.variables import APP_LOGO_RESOURCE, APP_TITLE, LANG as UI_LANGUAGES, __version__ as APP_VERSION
-from core import yaml, ori_path
-from core.config.qc import danbooru_cfg, acggr_cfg
-from core.script import conf as script_conf
-from core.script.entry_descriptor import (
-    DEFAULT_SCRIPT_ENTRY_SLUG, SCRIPT_ENTRY_DESCRIPTORS, ScriptEntryDescriptor, get_script_entry,
+from core.variables import (
+    APP_LOGO_RESOURCE, APP_SPLASH_RESOURCE, APP_TITLE, LANG as UI_LANGUAGES,
+    __version__ as APP_VERSION,
 )
-from core.script.image.danbooru.constants import DEFAULT_DANBOORU_SAVE_PATH
-from core.script.image.danbooru.models import DanbooruRuntimeConfig
-from ui.core.doh_runtime import ScriptDoHStubRuntime
+from core import yaml, ori_path
+from core.config.qc import acggr_cfg
+from core import conf as script_conf
+from core.script.entry_descriptor import (
+    DEFAULT_SCRIPT_ENTRY_SLUG, SCRIPT_ENTRY_DESCRIPTORS, get_script_entry,
+)
 from ui.core.exception_feedback import GuiExceptionFeedbackDispatcher, InfoBarExceptionPresenter
 from ui.core.theme import setupTheme, theme_mgr
 from core.network.doh_policy import DEFAULT_DOH_URL, proxy_url
 from ui.qfluent.components.elided_card import ElidedGroupHeaderCardWidget
 from ui.core.timer import safe_single_shot
-from ui.async_task import summarize_error_message
-from ui.qfluent.components.icons import AcggrIcon
+
+if t.TYPE_CHECKING:
+    from core.script.entry_descriptor import ScriptEntryDescriptor
 
 
 _SCRIPT_ENTRY_DESCRIPTOR = get_script_entry(DEFAULT_SCRIPT_ENTRY_SLUG)
@@ -71,13 +73,15 @@ UPDATE_CHECK_TASK_ID = "settings_update_check"
 #: Same reason as CGS' ``splashWait``: the deferred setup can finish in a few
 #: hundred ms on a warm cache, and a logo that appears and vanishes within one
 #: frame reads as a glitch rather than as a sieve for the wait.
-STARTUP_SPLASH_MIN_MS = 1000
-#: Splash logo edge = window height * ratio, clamped to the range below.
-#: Derived from the *window* (not the screen) so the logo keeps the same
+STARTUP_SPLASH_MIN_MS = 4200
+#: Splash stage edge = window height * ratio, clamped to the range below, and never
+#: larger than the splash minus this margin (the SVG has its own transparent edge).
+#: Derived from the *window* (not the screen) so the stage keeps the same
 #: proportion at every restored geometry.
-STARTUP_SPLASH_ICON_RATIO = 0.30
+STARTUP_SPLASH_ICON_RATIO = 0.50
 STARTUP_SPLASH_ICON_MIN = 320
-STARTUP_SPLASH_ICON_MAX = 480
+STARTUP_SPLASH_ICON_MAX = 560
+STARTUP_SPLASH_EDGE_MARGIN = 24
 
 AUTO_SAVE_BINDINGS = (
     # qfw ComboBox / EditableComboBox (QWidget wrapper with a popup button)
@@ -298,7 +302,7 @@ class BaseServiceGroupCard(ElidedGroupHeaderCardWidget):
 
 class ScriptEntryGroupCard(BaseServiceGroupCard):
     """ScriptEntry 配置组卡片"""
-    def __init__(self, parent=None, descriptor: ScriptEntryDescriptor | None = None):
+    def __init__(self, parent=None, descriptor: "ScriptEntryDescriptor | None" = None):
         descriptor = descriptor or _SCRIPT_ENTRY_DESCRIPTOR
         super().__init__(parent, descriptor.display_name, descriptor.slug, descriptor.save_path_default)
 
@@ -313,6 +317,10 @@ class DanbooruGroupCard(ElidedGroupHeaderCardWidget):
     )
 
     def __init__(self, parent=None):
+        from core.config.qc import danbooru_cfg
+        from core.script.image.danbooru.constants import DEFAULT_DANBOORU_SAVE_PATH
+        from ui.qfluent.components.icons import AcggrIcon
+
         super().__init__(parent)
         self.setting_interface = parent
 
@@ -366,6 +374,8 @@ class DanbooruGroupCard(ElidedGroupHeaderCardWidget):
         )
 
     def _onHideUnpreviewableChanged(self, checked: bool):
+        from core.config.qc import danbooru_cfg
+
         danbooru_cfg.hideUnpreviewable.value = bool(checked)
         danbooru_cfg.save()
         # Live-update every open tab: the danbooru interface is constructed
@@ -416,6 +426,8 @@ class DanbooruGroupCard(ElidedGroupHeaderCardWidget):
 
 class AiGroupCard(ElidedGroupHeaderCardWidget):
     def __init__(self, parent=None):
+        from ui.qfluent.components.icons import AcggrIcon
+
         super().__init__(parent)
         self.setting_interface = parent
         self.setTitle(qtTrId("settings.ai.title"))
@@ -464,6 +476,8 @@ class ImgPalaceGroupCard(ElidedGroupHeaderCardWidget):
     """imgPalace job token only — no enable switch; non-empty token = capability on."""
 
     def __init__(self, parent=None):
+        from ui.qfluent.components.icons import AcggrIcon
+
         super().__init__(parent)
         self.setting_interface = parent
         self.setTitle("imgPalace")
@@ -491,6 +505,8 @@ class ComfyGroupCard(ElidedGroupHeaderCardWidget):
     """Comfy host only — empty host hides Comfy rows; no silent 8188 fallback in app."""
 
     def __init__(self, parent=None):
+        from ui.qfluent.components.icons import AcggrIcon
+
         super().__init__(parent)
         self.setting_interface = parent
         self.setTitle("ComfyUI")
@@ -541,6 +557,18 @@ class SettingInterface(QFrame):
         #: Set when a manual click lands while the automatic probe is in flight.
         self._manual_update_check_pending = False
         self._update_check_timer = None
+        #: Tabs whose cards are constructed. Only ``general`` is built at
+        #: startup; the rest are built on first visit (``_ensure_setting_tab``).
+        self._built_setting_tabs: set[str] = {"general"}
+        self._last_splash_yield_at: float = 0.0
+        #: ``conf.yml`` snapshot from the last load, replayed into tabs built later.
+        self._pending_config_data: dict | None = None
+        self.danbooru_group_card = None
+        self.comfy_card = None
+        self.jsoneri_group_card = None
+        self.imgpalace_card = None
+        self.script_entry_group_card = None
+        self.redis_group_card = None
         self.setObjectName("SettingInterface")
         self.setupUi()
 
@@ -604,38 +632,8 @@ class SettingInterface(QFrame):
             page.setObjectName(f"SettingPage_{key}")
             self.tab_bar.addTab(key, title, icon=icon)
             self.pages_stack.addWidget(page)
-
-            page_layout = QVBoxLayout(page)
-            page_layout.setContentsMargins(0, 0, 0, 0)
-            page_layout.setSpacing(0)
-
-            scroll = _SettingFillScrollArea(page)
-            scroll.setObjectName(f"SettingScrollArea_{key}")
-            scroll.setWidgetResizable(True)
-            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-            scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
-            scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-            # content sizeHint must not inflate ScriptWindow min height
-            # (scriptWinRect owns geometry).
-            scroll.setMinimumHeight(0)
-            scroll.setSizeAdjustPolicy(QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored)
-            if hasattr(scroll, "enableTransparentBackground"):
-                scroll.enableTransparentBackground()
-
-            content = QWidget(scroll)
-            content.setObjectName(f"SettingPageContent_{key}")
-            content.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-            layout = QVBoxLayout(content)
-            # Margins + spacing are what make a card read as a card: a gap on
-            # every side, and a visible gap between neighbours.
-            layout.setContentsMargins(16, 12, 16, 16)
-            layout.setSpacing(12)
-            scroll.setWidget(content)
-
-            page_layout.addWidget(scroll, 1)
-            page._scroll = scroll
-            page._content = content
-            self._page_layouts[key] = layout
+            if key == "general":
+                self._init_tab_scroll(key, page)
 
         #: The general page's scroll area, kept under the historical name.
         self.scroll_area = self.pages_stack.widget(0)._scroll
@@ -646,9 +644,6 @@ class SettingInterface(QFrame):
         self.tab_bar.currentChanged.connect(self._switch_setting_page_by_index)
 
         self._build_general_page()
-        self._build_danbooru_page()
-        self._build_jsoneri_palaces_page()
-        self._build_pawchive_page()
         self.tab_bar.setCurrentTab(self._setting_tabs[0][0])
 
         self._auto_save_wired = False
@@ -659,8 +654,8 @@ class SettingInterface(QFrame):
         self._auto_save_timer.setInterval(AUTOSAVE_DEBOUNCE_MS)
         self._auto_save_timer.timeout.connect(self._auto_save_now)
 
-        # Every card above is constructed, so the tree is complete: subscribe to
-        # all editable controls at once instead of wiring each one.
+        # Only the general page exists yet; later tabs wire their own controls
+        # when `_ensure_setting_tab` builds them.
         self._wire_auto_save()
 
         self._sync_theme_box()
@@ -706,9 +701,65 @@ class SettingInterface(QFrame):
         timer.start()
         self._update_check_timer = timer
 
+    def _init_tab_scroll(self, key: str, page: QFrame) -> QVBoxLayout:
+        """Create the scroll area and card layout for one settings tab page."""
+        page_layout = QVBoxLayout(page)
+        page_layout.setContentsMargins(0, 0, 0, 0)
+        page_layout.setSpacing(0)
+
+        scroll = _SettingFillScrollArea(page)
+        scroll.setObjectName(f"SettingScrollArea_{key}")
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        scroll.setMinimumHeight(0)
+        scroll.setSizeAdjustPolicy(QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored)
+        if hasattr(scroll, "enableTransparentBackground"):
+            scroll.enableTransparentBackground()
+
+        content = QWidget(scroll)
+        content.setObjectName(f"SettingPageContent_{key}")
+        content.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(16, 12, 16, 16)
+        layout.setSpacing(12)
+        scroll.setWidget(content)
+
+        page_layout.addWidget(scroll, 1)
+        page._scroll = scroll
+        page._content = content
+        self._page_layouts[key] = layout
+        return layout
+
     def _page_layout(self, key: str) -> QVBoxLayout:
-        """Card layout of one tab (built in ``setupUi``)."""
-        return self._page_layouts[key]
+        """Card layout of one tab, initialized on demand for lazy tabs."""
+        layout = self._page_layouts.get(key)
+        if layout is not None:
+            return layout
+        index = next(i for i, (k, *_r) in enumerate(self._setting_tabs) if k == key)
+        page = self.pages_stack.widget(index)
+        layout = self._init_tab_scroll(key, page)
+        self._apply_page_scroll_palette(page)
+        return layout
+
+    def _yield_splash_paint(self) -> None:
+        if OFFSCREEN_FLUENT_FALLBACK:
+            return
+        splash = getattr(self.parent_window, "_startup_splash", None)
+        if splash is None or not splash.isVisible():
+            return
+        now = time.monotonic()
+        if (now - self._last_splash_yield_at) * 1000 < 16.0:
+            return
+        self._last_splash_yield_at = now
+        yield_fn = getattr(self.parent_window, "_yield_splash_frame", None)
+        if yield_fn is not None:
+            yield_fn()
+        else:
+            QCoreApplication.processEvents(
+                QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents, 8
+            )
 
     def _switch_setting_page_by_index(self, index: int) -> None:
         """Adapt ``TabBar.currentChanged(int)`` to the key-based switcher.
@@ -724,12 +775,43 @@ class SettingInterface(QFrame):
     def _switch_setting_page(self, key: str, *, sync_tab: bool = True) -> None:
         """Show one settings tab. Each page owns its scroll area, so switching
         is just a stack index change."""
+        self._ensure_setting_tab(key)
         index = next(i for i, (k, *_r) in enumerate(self._setting_tabs) if k == key)
         if sync_tab and self.tab_bar.currentIndex() != index:
             # setCurrentIndex is silent (no currentChanged), so this cannot
             # re-enter the click handler.
             self.tab_bar.setCurrentIndex(index)
         self.pages_stack.setCurrentIndex(index)
+
+    _TAB_BUILDERS: t.ClassVar[dict[str, str]] = {
+        "danbooru": "_build_danbooru_page",
+        "jsoneriPalaces": "_build_jsoneri_palaces_page",
+        "pawchive": "_build_pawchive_page",
+    }
+
+    def _ensure_setting_tab(self, key: str) -> None:
+        """Build a lazy settings tab on first visit and backfill its cards."""
+        if key in self._built_setting_tabs:
+            return
+        builder = self._TAB_BUILDERS.get(key)
+        if builder is None:
+            raise ValueError(f"unknown settings tab: {key!r}")
+        getattr(self, builder)()
+        self._built_setting_tabs.add(key)
+        page = next(
+            self.pages_stack.widget(i)
+            for i, (k, *_r) in enumerate(self._setting_tabs) if k == key
+        )
+        self._wire_auto_save_in(page)
+        if self._pending_config_data is None:
+            config_data = script_conf.load_yaml_snapshot()
+        else:
+            config_data = self._pending_config_data
+        self._loading_settings = True
+        try:
+            self._load_tab_settings(key, config_data)
+        finally:
+            self._loading_settings = False
 
     def _build_general_page(self) -> None:
         """General tab: proxy/DoH, language, theme, aria2, AI, then the import row.
@@ -743,6 +825,7 @@ class SettingInterface(QFrame):
 
         import res
 
+        self._last_splash_yield_at = time.monotonic()
         layout = self._page_layout("general")
         #: Pending language-switch restart (bar + 1 s ticker); see
         #: :meth:`_start_language_countdown`.
@@ -836,6 +919,7 @@ class SettingInterface(QFrame):
         )
 
         layout.addWidget(self.general_card)
+        self._yield_splash_paint()
 
         # --- viewer card group (PRD R5) -------------------------------------
         # All viewer-wide settings (pin / view_ratio / image source mode) live in
@@ -849,6 +933,7 @@ class SettingInterface(QFrame):
         self.viewer_card.setBorderRadius(8)
         self.viewer_setting_rows = build_viewer_settings(self.viewer_card, viewer_store())
         layout.addWidget(self.viewer_card)
+        self._yield_splash_paint()
 
         # Cards keep SettingInterface as parent so setting_interface wiring stays valid.
         # CGS016: this card pulls the aria2 bootstrap chain (~950ms) — import it inside the
@@ -856,7 +941,9 @@ class SettingInterface(QFrame):
         from app.GUI.settings_aria2 import Aria2GroupCard
 
         self.aria2_group_card = Aria2GroupCard(self)
+        self._yield_splash_paint()
         self.ai_card = AiGroupCard(self)
+        self._yield_splash_paint()
         # Download proxy / AI base URL: same history contract as the rows above
         # -- remembered values, committed on focus loss or Enter.
         self.downloadProxyCompleter = self._install_history_completer(
@@ -871,6 +958,7 @@ class SettingInterface(QFrame):
         layout.addWidget(self.aria2_group_card)
         layout.addWidget(self.ai_card)
         layout.addStretch(1)
+        self._yield_splash_paint()
 
         self.importCard = PrimaryPushSettingCard(
             qtTrId("settings.general.import_from_cgs"),
@@ -883,6 +971,7 @@ class SettingInterface(QFrame):
         # Kept under the old name: the hide-once-imported logic and probes use it.
         self.exportFromCGSBtn = self.importCard
         layout.insertWidget(0, self.importCard)
+        self._yield_splash_paint()
 
         # --- update surfaces -------------------------------------------------
         # Imported here, not at module import: this page is the landing page, and
@@ -899,12 +988,14 @@ class SettingInterface(QFrame):
             on_install=self._on_install_update,
         )
         layout.insertWidget(0, self.update_available_card)
+        self._yield_splash_paint()
         # Last real row, just before the stretch: a manual probe belongs next to
         # the values, not in a separate "about" surface.
         self.update_check_card = UpdateCheckCard(
             self, current_version=APP_VERSION, on_check=self._on_manual_update_check,
         )
         layout.insertWidget(layout.count() - 1, self.update_check_card)
+        self._yield_splash_paint()
 
     def _build_danbooru_page(self) -> None:
         """Danbooru tab: save path/type/concurrency + ComfyUI host (danbooru-only)."""
@@ -1099,7 +1190,7 @@ class SettingInterface(QFrame):
             self._language_restart_bar = None
 
     def _wire_auto_save(self):
-        """Subscribe once to every editable control in the page.
+        """Subscribe once to the general tab's editable controls.
 
         Generic rather than per-control: ``save_conf()`` collects the whole
         page, so a new setting only needs to exist in a card. **Matching is an
@@ -1111,22 +1202,24 @@ class SettingInterface(QFrame):
         if self._auto_save_wired:
             return
         self._auto_save_wired = True
+        self._wire_auto_save_in(self.pages_stack.widget(0))
 
-        for widget in self.findChildren(QWidget):
+    def _wire_auto_save_in(self, root: QWidget):
+        """Subscribe to every editable control under one built page."""
+        for widget in root.findChildren(QWidget):
             connect = _autosave_connect(widget)
             if connect is not None:
                 connect(self._schedule_auto_save)
+        self._audit_auto_save_coverage(root)
 
-        self._audit_auto_save_coverage()
-
-    def _audit_auto_save_coverage(self):
-        """Warn about editable widgets that no binding could claim.
+    def _audit_auto_save_coverage(self, root: QWidget):
+        """Warn about editable widgets under ``root`` that no binding could claim.
 
         Unknown widget types are logged at construction so a new control that
         never saves is a visible defect instead of a silent user report.
         """
         missed = []
-        for widget in self.findChildren(QWidget):
+        for widget in root.findChildren(QWidget):
             if _autosave_connect(widget) is not None:
                 continue
             if not _looks_editable(widget):
@@ -1239,6 +1332,14 @@ class SettingInterface(QFrame):
         theme_mgr.unsubscribe(self._apply_scroll_palette)
         theme_mgr.unsubscribe(self._apply_tab_strip_theme)
 
+    def _apply_page_scroll_palette(self, page, pal=None):
+        if pal is None:
+            pal = QApplication.instance().palette()
+        scroll = page._scroll
+        scroll.setPalette(pal)
+        scroll.viewport().setPalette(pal)
+        page._content.setPalette(pal)
+
     def _apply_scroll_palette(self, _theme=None):
         """Keep every page's scroll chain in sync with the app palette.
 
@@ -1251,10 +1352,7 @@ class SettingInterface(QFrame):
         for key in self._page_layouts:
             page = self.pages_stack.widget(
                 next(i for i, (k, *_r) in enumerate(self._setting_tabs) if k == key))
-            scroll = page._scroll
-            scroll.setPalette(pal)
-            scroll.viewport().setPalette(pal)
-            page._content.setPalette(pal)
+            self._apply_page_scroll_palette(page, pal)
 
     def _on_theme_combo_changed(self, _index: int):
         """Apply the picked mode. ``Auto`` is a real value, not a fallback.
@@ -1757,8 +1855,7 @@ class SettingInterface(QFrame):
 
     def show_self(self):
         """加载配置文件内容到各个编辑框"""
-        with open(script_conf.file, 'r', encoding='utf-8') as f:
-            config_data = yaml.safe_load(f.read()) or {}
+        config_data = script_conf.load_yaml_snapshot()
 
         # Backfilling fires textChanged/valueChanged on every control. Without
         # this guard the page would immediately schedule a write of the values
@@ -1775,25 +1872,35 @@ class SettingInterface(QFrame):
         """Assign ``config_data`` to every control. Caller owns the load guard."""
         from core.script.aria2.settings import get_history_limit, get_proxy
 
+        self._pending_config_data = dict(config_data)
         self.imgProxiesEdit.setText(','.join(config_data.get('proxies') or []))
         self.aria2_group_card.set_proxy_text(get_proxy(config_data))
         self.aria2_group_card.set_history_limit(get_history_limit(config_data))
-        script_entry_config = config_data.get(_SCRIPT_ENTRY_DESCRIPTOR.config_section, {})
-        self.script_entry_group_card.setCookieText(script_entry_config.get('cookie', ''))
-        self.script_entry_group_card.setCurrentPath(script_entry_config.get('sv_path', ''))
-        runtime_config = DanbooruRuntimeConfig.from_mapping(config_data.get('danbooru', {}), doh_url=acggr_cfg.doh.get_url())
-        self.danbooru_group_card.setCurrentPath(runtime_config.save_path)
-        self.danbooru_group_card.setSaveType(runtime_config.save_type)
-        self.danbooru_group_card.setDownloadConcurrency(runtime_config.download_concurrency)
         from core.script.ai.kernel import AiProviderMgr
 
         provider = AiProviderMgr(config_data.get("ai") or {}).provider
         self.ai_card.set_provider(url=provider.url, key=provider.key, model=provider.model)
+        if "pawchive" in self._built_setting_tabs:
+            self._load_pawchive_settings(config_data)
+        if "danbooru" in self._built_setting_tabs:
+            self._load_danbooru_settings(config_data)
+        if "jsoneriPalaces" in self._built_setting_tabs:
+            self._load_jsoneri_settings(config_data)
 
-        jsoneri_config = config_data.get("jsoneriPalacesProbe") or {}
-        self.imgpalace_card.set_token(jsoneri_config.get("token") if isinstance(jsoneri_config, dict) else "")
-        comfy_config = config_data.get("comfy") or {}
-        self.comfy_card.set_host(comfy_config.get("host") if isinstance(comfy_config, dict) else "")
+    _TAB_LOADERS: t.ClassVar[dict[str, str]] = {
+        "pawchive": "_load_pawchive_settings",
+        "danbooru": "_load_danbooru_settings",
+        "jsoneriPalaces": "_load_jsoneri_settings",
+    }
+
+    def _load_tab_settings(self, key: str, config_data: dict) -> None:
+        """Assign ``config_data`` to one lazy tab's cards."""
+        getattr(self, self._TAB_LOADERS[key])(config_data)
+
+    def _load_pawchive_settings(self, config_data: dict) -> None:
+        script_entry_config = config_data.get(_SCRIPT_ENTRY_DESCRIPTOR.config_section, {})
+        self.script_entry_group_card.setCookieText(script_entry_config.get('cookie', ''))
+        self.script_entry_group_card.setCurrentPath(script_entry_config.get('sv_path', ''))
         redis_config = config_data.get("redis") or {}
         if isinstance(redis_config, dict) and redis_config:
             self.redis_group_card.set_redis_address(
@@ -1803,6 +1910,21 @@ class SettingInterface(QFrame):
             self.redis_group_card.set_redis_address(None)
             self.redis_group_card.set_password(None)
 
+    def _load_danbooru_settings(self, config_data: dict) -> None:
+        from core.script.image.danbooru.models import DanbooruRuntimeConfig
+
+        runtime_config = DanbooruRuntimeConfig.from_mapping(
+            config_data.get('danbooru', {}), doh_url=acggr_cfg.doh.get_url())
+        self.danbooru_group_card.setCurrentPath(runtime_config.save_path)
+        self.danbooru_group_card.setSaveType(runtime_config.save_type)
+        self.danbooru_group_card.setDownloadConcurrency(runtime_config.download_concurrency)
+        comfy_config = config_data.get("comfy") or {}
+        self.comfy_card.set_host(comfy_config.get("host") if isinstance(comfy_config, dict) else "")
+
+    def _load_jsoneri_settings(self, config_data: dict) -> None:
+        jsoneri_config = config_data.get("jsoneriPalacesProbe") or {}
+        self.imgpalace_card.set_token(jsoneri_config.get("token") if isinstance(jsoneri_config, dict) else "")
+
     def _gui_logger(self):
         # Standalone repo: there is no host window to borrow a logger from, so
         # the Script settings page owns its own. Prefix kept identical to upstream.
@@ -1811,6 +1933,8 @@ class SettingInterface(QFrame):
         return logger
 
     def _show_save_error(self, prefix: str, error: BaseException, *, log: bool = True):
+        from ui.async_task import summarize_error_message
+
         if log:
             self._gui_logger().exception(f"[ScriptSettings] {prefix}")
         self._present_toast(
@@ -1951,7 +2075,7 @@ class SettingInterface(QFrame):
         danbooru = getattr(self.parent_window, "danbooruInterface", None)
         if danbooru is not None:
             danbooru.refresh_runtime_settings()
-        if hasattr(self.parent_window, "doh_stub_runtime"):
+        if self.parent_window is not None:
             self.parent_window.doh_stub_runtime.ensure(doh_url)
 
     def save_conf(self, announce: bool = True):
@@ -1993,55 +2117,58 @@ class SettingInterface(QFrame):
             config_data = set_proxy(self.aria2_group_card.get_proxy_text(), config_data=config_data)
             config_data = set_history_limit(self.aria2_group_card.get_history_limit(), config_data=config_data)
 
-            config_section = _SCRIPT_ENTRY_DESCRIPTOR.config_section
-            # 更新脚本入口配置
-            if config_section not in config_data:
-                config_data[config_section] = {}
-            config_data[config_section]['cookie'] = self.script_entry_group_card.getCookieText()
-            config_data[config_section]['sv_path'] = self.script_entry_group_card.getCurrentPath()
-            config_data[config_section].pop('redis_key', None)
+            if "pawchive" in self._built_setting_tabs:
+                config_section = _SCRIPT_ENTRY_DESCRIPTOR.config_section
+                # 更新脚本入口配置
+                if config_section not in config_data:
+                    config_data[config_section] = {}
+                config_data[config_section]['cookie'] = self.script_entry_group_card.getCookieText()
+                config_data[config_section]['sv_path'] = self.script_entry_group_card.getCurrentPath()
+                config_data[config_section].pop('redis_key', None)
 
-            if 'danbooru' not in config_data:
-                config_data['danbooru'] = {}
-            config_data['danbooru']['save_path'] = self.danbooru_group_card.getCurrentPath()
-            config_data['danbooru']['save_type'] = self.danbooru_group_card.getSaveType()
-            config_data['danbooru']['download_concurrency'] = self.danbooru_group_card.getDownloadConcurrency()
-            config_data['danbooru'].pop('doh_url', None)
-            config_data['danbooru'].pop('redis_key', None)
-            config_data['danbooru'].pop('page_size', None)
+                from app.GUI.settings_redis import parse_redis_address
+
+                try:
+                    parsed_redis = parse_redis_address(self.redis_group_card.redisEdit.text())
+                except ValueError:
+                    parsed_redis = None
+                if parsed_redis is not None:
+                    existing_redis = config_data.get("redis")
+                    merged_redis = dict(existing_redis) if isinstance(existing_redis, dict) else {}
+                    merged_redis.update(parsed_redis)
+                    # The address row is ``host:port`` only; the password keeps
+                    # whatever the card committed on its own editingFinished.
+                    merged_redis["password"] = self.redis_group_card.get_password()
+                    config_data["redis"] = merged_redis
+
+            if "danbooru" in self._built_setting_tabs:
+                if 'danbooru' not in config_data:
+                    config_data['danbooru'] = {}
+                config_data['danbooru']['save_path'] = self.danbooru_group_card.getCurrentPath()
+                config_data['danbooru']['save_type'] = self.danbooru_group_card.getSaveType()
+                config_data['danbooru']['download_concurrency'] = self.danbooru_group_card.getDownloadConcurrency()
+                config_data['danbooru'].pop('doh_url', None)
+                config_data['danbooru'].pop('redis_key', None)
+                config_data['danbooru'].pop('page_size', None)
+                config_data["comfy"] = {
+                    "host": self.comfy_card.get_host(),
+                }
 
             config_data['ai'] = {
                 "provider": self.ai_card.get_provider_fields(),
             }
 
-            existing_jsoneri = config_data.get("jsoneriPalacesProbe")
-            if not isinstance(existing_jsoneri, dict):
-                existing_jsoneri = {}
-            else:
-                existing_jsoneri = dict(existing_jsoneri)
-            existing_jsoneri["token"] = self.imgpalace_card.get_token()
-            config_data["jsoneriPalacesProbe"] = existing_jsoneri
-
-            config_data["comfy"] = {
-                "host": self.comfy_card.get_host(),
-            }
-
-            from app.GUI.settings_redis import parse_redis_address
-
-            try:
-                parsed_redis = parse_redis_address(self.redis_group_card.redisEdit.text())
-            except ValueError:
-                parsed_redis = None
-            if parsed_redis is not None:
-                existing_redis = config_data.get("redis")
-                merged_redis = dict(existing_redis) if isinstance(existing_redis, dict) else {}
-                merged_redis.update(parsed_redis)
-                # The address row is ``host:port`` only; the password keeps
-                # whatever the card committed on its own editingFinished.
-                merged_redis["password"] = self.redis_group_card.get_password()
-                config_data["redis"] = merged_redis
+            if "jsoneriPalaces" in self._built_setting_tabs:
+                existing_jsoneri = config_data.get("jsoneriPalacesProbe")
+                if not isinstance(existing_jsoneri, dict):
+                    existing_jsoneri = {}
+                else:
+                    existing_jsoneri = dict(existing_jsoneri)
+                existing_jsoneri["token"] = self.imgpalace_card.get_token()
+                config_data["jsoneriPalacesProbe"] = existing_jsoneri
 
             script_conf.update(**config_data)
+            self._pending_config_data = dict(config_data)
             # LLM presence is a process-wide capability bit (fav-translate + comfy_nl_row).
             from core.script.ai.kernel import AiProviderConfigSession
 
@@ -2069,6 +2196,46 @@ class SettingInterface(QFrame):
             # the short message, the InfoBar keeps the full error text.
             self._set_autosave_hint("settings.save.autosave_failed", level="error")
             self._show_save_error(qtTrId("settings.save.failed"), e)
+
+
+class _InterfaceLoadingShell(QFrame):
+    """Lightweight placeholder page shown while a heavy sidebar page is first built.
+
+    Holds a centered indeterminate ring plus a "please wait" label. One instance
+    is mounted lazily in the main stack and reused for every first visit.
+    """
+
+    _RING_SIZE = 42
+    _RING_STROKE = 4
+    #: Mid-cycle animation time: frame 0 of the ring has a near-zero arc, which
+    #: would paint as an empty circle during the very first (blocked) frame.
+    _FIRST_FRAME_MS = 450
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("InterfaceLoadingShell")
+        self.setProperty("isStackedTransparent", False)
+        self._ring = IndeterminateProgressRing(self, start=False)
+        self._ring.setFixedSize(self._RING_SIZE, self._RING_SIZE)
+        self._ring.setStrokeWidth(self._RING_STROKE)
+        self._label = BodyLabel(qtTrId("common.task.please_wait"), self)
+        self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        layout.addStretch(1)
+        layout.addWidget(self._ring, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self._label, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch(1)
+
+    def start(self) -> None:
+        """Start the ring and jump to a visible arc so frame 0 is not blank."""
+        self._ring.start()
+        self._ring.aniGroup.setCurrentTime(self._FIRST_FRAME_MS)
+
+    def stop(self) -> None:
+        """Stop the ring animation."""
+        self._ring.stop()
 
 
 class AcggrMainWindow(ScriptWindowBase):
@@ -2118,12 +2285,20 @@ class AcggrMainWindow(ScriptWindowBase):
         self._startup_splash = None
         self._splash_created_at: float | None = None
         self._splash_shown_at: float | None = None
+        self._splash_setup_blocked_ms: float = 0.0
+        self._splash_yield_anchor: float | None = None
         self._splash_finish_scheduled = False
+        self._webengine_prewarm_scheduled = False
+        self._closing = False
+        #: Non-blocking sidebar switch state (see ``_switch_via_nav``).
+        self._pending_nav_key: str | None = None
+        self._nav_loading_shell: _InterfaceLoadingShell | None = None
+        self._nav_prev_widget: QWidget | None = None
         # Self-owned dispatcher: no host window exists to hand one down, so the
         # window builds its own and registers the image viewer surface on it.
         self._feedback_dispatcher = feedback_dispatcher or GuiExceptionFeedbackDispatcher()
         self._exception_feedback_scope = None
-        self.doh_stub_runtime = ScriptDoHStubRuntime(self)
+        self._doh_stub_runtime = None
         self.danbooruInterface = None
         for descriptor in SCRIPT_ENTRY_DESCRIPTORS:
             setattr(self, descriptor.attr_name, None)
@@ -2135,7 +2310,6 @@ class AcggrMainWindow(ScriptWindowBase):
         #: anchors to the Settings entry, so it needs the real nav widget.
         self._nav_widgets: dict[str, QWidget] = {}
         self._update_badge = None
-        self.doh_stub_runtime.ensure_from_config()
         install_spinbox_compat(QApplication.instance())
 
         # Light shell only: sidebar entries + geometry + splash. The landing
@@ -2144,8 +2318,6 @@ class AcggrMainWindow(ScriptWindowBase):
         self.initNavigation()
         self.initWindow()
         self._create_startup_splash()
-        safe_single_shot(0, self.doh_stub_runtime.flush_warning)
-        QTimer.singleShot(0, self, lambda: __import__("app.GUI.web", fromlist=["premount_web_shell"]).premount_web_shell(self))  # A: idle pre-mount of the light Web shell after show()
 
     def _setup_offscreen_shell(self):
         self.setObjectName("OffscreenScriptWindow")
@@ -2199,6 +2371,32 @@ class AcggrMainWindow(ScriptWindowBase):
             # (that was the pre-split behaviour; only construction moved).
             self._initial_route_key = "settings"
 
+    @property
+    def doh_stub_runtime(self):
+        """DoH DNS stub runtime, built on first use instead of at startup."""
+        if self._doh_stub_runtime is None:
+            from ui.core.doh_runtime import ScriptDoHStubRuntime
+
+            self._doh_stub_runtime = ScriptDoHStubRuntime(self)
+        return self._doh_stub_runtime
+
+    def _note_splash_yield(self, now: float | None = None) -> None:
+        if self._splash_yield_anchor is None:
+            return
+        current = time.monotonic() if now is None else now
+        segment_ms = (current - self._splash_yield_anchor) * 1000
+        if segment_ms > 50.0:
+            self._splash_setup_blocked_ms += segment_ms
+
+    def _yield_splash_frame(self) -> None:
+        if OFFSCREEN_FLUENT_FALLBACK or self._startup_splash is None or not self._startup_splash.isVisible():
+            return
+        self._note_splash_yield()
+        QCoreApplication.processEvents(
+            QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents, 8
+        )
+        self._splash_yield_anchor = time.monotonic()
+
     def start_post_first_paint_setup(self):
         """Do the heavy part of startup once the window is on screen.
 
@@ -2210,6 +2408,8 @@ class AcggrMainWindow(ScriptWindowBase):
         if self._post_first_paint_setup_started:
             return
         self._post_first_paint_setup_started = True
+        self._splash_setup_blocked_ms = 0.0
+        self._splash_yield_anchor = time.monotonic()
         try:
             key = self._initial_route_key
             if key is not None:
@@ -2220,14 +2420,21 @@ class AcggrMainWindow(ScriptWindowBase):
                     self.stackedWidget.currentChanged.connect(self._onCurrentInterfaceChanged)
                     self._fluent_stack_hooked = True
                 interface = self._materialize_interface(key)
+                self._yield_splash_frame()
                 self.switchTo(interface)
+                self._yield_splash_frame()
                 if not OFFSCREEN_FLUENT_FALLBACK:
                     self.navigationInterface.setCurrentItem(self._route_key_for(key))
                     qrouter.setDefaultRouteKey(self.stackedWidget, self._route_key_for(key))
                     if hasattr(self, "_updateStackedBackground"):
                         self._updateStackedBackground()
+            if acggr_cfg.doh.get_url():
+                self.doh_stub_runtime.ensure_from_config(wait_ready=False)
+                safe_single_shot(0, self.doh_stub_runtime.flush_warning)
             self._apply_window_identity()
+            self._note_splash_yield()
         finally:
+            self._splash_yield_anchor = None
             self.finish_startup_splash()
 
     def _apply_window_identity(self):
@@ -2241,38 +2448,30 @@ class AcggrMainWindow(ScriptWindowBase):
         self.setWindowTitle(APP_TITLE)
 
     def _create_startup_splash(self):
-        """Cover this window with a logo splash while the deferred setup runs.
+        """Cover this window with the animated rig splash while the deferred setup runs.
 
         The splash is a **child widget of this window** (``qfluentwidgets``
         ``SplashScreen``), never a second top-level window: one process, one main
         window handle, so the taskbar / Alt-Tab / window enumeration show a single
         entry, and the title bar, icon and geometry are already the real ones.
 
-        Anything that can fail here (missing ``logo.png``, a broken icon, an
-        import error) leaves ``_startup_splash`` as ``None`` and startup continues
-        without a splash.
+        The image source is the ``:/splash.svg`` rig stage, painted by
+        :class:`app.GUI.splash.SvgStage` so the CSS keyframes play. Anything that
+        can fail here (missing resource, invalid SVG, import error) leaves
+        ``_startup_splash`` as ``None`` and startup continues without a splash.
         """
         if OFFSCREEN_FLUENT_FALLBACK:
             return None
         try:
-            logo_path = ori_path.joinpath("logo.png")
-            logo = QIcon(str(logo_path))
-            if not logo_path.exists() or logo.isNull():
-                return None
-            from qfluentwidgets import SplashScreen
+            from app.GUI.splash import AnimatedSplashScreen
 
-            splash = SplashScreen(logo, self)
+            splash = AnimatedSplashScreen(APP_SPLASH_RESOURCE, self, self._splash_stage_edge())
             # CGS hides exactly the three title-bar buttons; everything else about
             # the window stays the main window's own.
             for button_name in ("minBtn", "maxBtn", "closeBtn"):
                 button = getattr(splash.titleBar, button_name, None)
                 if button is not None:
                     button.hide()
-            edge = int(min(
-                STARTUP_SPLASH_ICON_MAX,
-                max(STARTUP_SPLASH_ICON_MIN, self.height() * STARTUP_SPLASH_ICON_RATIO),
-            ))
-            splash.setIconSize(QSize(edge, edge))
             # Fill the window immediately: the base class only resizes itself from
             # the parent's Resize events, and geometry is already final here.
             splash.resize(self.size())
@@ -2287,16 +2486,35 @@ class AcggrMainWindow(ScriptWindowBase):
             self._startup_splash = None
             return None
 
+    def _splash_stage_edge(self) -> int:
+        """Square edge of the splash's SVG stage, bounded by the window."""
+        wanted = int(min(
+            STARTUP_SPLASH_ICON_MAX,
+            max(STARTUP_SPLASH_ICON_MIN, self.height() * STARTUP_SPLASH_ICON_RATIO),
+        ))
+        return max(1, min(wanted, self.width() - STARTUP_SPLASH_EDGE_MARGIN,
+                          self.height() - STARTUP_SPLASH_EDGE_MARGIN))
+
     def finish_startup_splash(self):
         """Dismiss the splash, no sooner than ``STARTUP_SPLASH_MIN_MS``. Idempotent."""
         if self._splash_finish_scheduled:
             return
         self._splash_finish_scheduled = True
-        reference = self._splash_shown_at or self._splash_created_at
+        stage = getattr(self._startup_splash, "_stage", None) if self._startup_splash is not None else None
+        reference = (
+            getattr(stage, "first_paint_at", None)
+            or self._splash_shown_at
+            or self._splash_created_at
+        )
         if reference is None:
             self._dismiss_startup_splash()
             return
-        remaining_ms = int(STARTUP_SPLASH_MIN_MS - (time.monotonic() - reference) * 1000)
+        elapsed_ms = (time.monotonic() - reference) * 1000
+        blocked_ms = self._splash_setup_blocked_ms if self._splash_setup_blocked_ms > 200.0 else 0.0
+        if blocked_ms > 0.0 and stage is not None and hasattr(stage, "restart_cycle"):
+            stage.restart_cycle()
+        effective_elapsed_ms = max(0.0, elapsed_ms - blocked_ms)
+        remaining_ms = max(0, int(STARTUP_SPLASH_MIN_MS - effective_elapsed_ms))
         if remaining_ms <= 0:
             self._dismiss_startup_splash()
         else:
@@ -2305,13 +2523,22 @@ class AcggrMainWindow(ScriptWindowBase):
     def _dismiss_startup_splash(self):
         splash = self._startup_splash
         self._startup_splash = None
-        if splash is None:
+        if splash is not None:
+            try:
+                splash.finish()
+            except RuntimeError:
+                return
+            splash.deleteLater()
+        if not OFFSCREEN_FLUENT_FALLBACK and not self._closing:
+            QTimer.singleShot(2500, self, self._start_webengine_disk_prewarm)
+
+    def _start_webengine_disk_prewarm(self):
+        if OFFSCREEN_FLUENT_FALLBACK or self._closing or self._webengine_prewarm_scheduled:
             return
-        try:
-            splash.finish()
-        except RuntimeError:
-            return
-        splash.deleteLater()
+        from ui.core.browser.prewarm import schedule_webengine_disk_prewarm
+
+        self._webengine_prewarm_scheduled = True
+        schedule_webengine_disk_prewarm()
 
     def showEvent(self, event):
         # Stamp the moment the splash actually becomes visible, so the
@@ -2399,9 +2626,64 @@ class AcggrMainWindow(ScriptWindowBase):
         """Fluent/QPushButton clicked(bool) passes a positional flag; must not bind over `key`."""
 
         def _on_nav_clicked(_trigger_by_user: bool = False):
-            return self._ensure_and_switch(key)
+            return self._switch_via_nav(key)
 
         return _on_nav_clicked
+
+    def _ensure_loading_shell(self) -> _InterfaceLoadingShell:
+        shell = self._nav_loading_shell
+        if shell is None:
+            shell = _InterfaceLoadingShell(self.stackedWidget)
+            self.stackedWidget.addWidget(shell)
+            self._nav_loading_shell = shell
+        return shell
+
+    def _stop_loading_shell(self) -> None:
+        if self._nav_loading_shell is not None:
+            self._nav_loading_shell.stop()
+
+    def _switch_via_nav(self, key: str):
+        """Sidebar click entry: mounted pages switch at once, first visits go skeleton-first.
+
+        An unmounted page is built on the next event-loop tick so the sidebar
+        highlight and a spinner paint before the 1-2 s construction blocks the
+        main thread. Programmatic callers use the synchronous ``_ensure_and_switch``.
+        """
+        if key in self._mounted_keys or OFFSCREEN_FLUENT_FALLBACK:
+            self._pending_nav_key = None
+            self._stop_loading_shell()
+            return self._ensure_and_switch(key)
+        # A rapid second click supersedes the first: only the latest key is built.
+        self._pending_nav_key = key
+        shell = self._ensure_loading_shell()
+        current = self.stackedWidget.currentWidget()
+        if current is not shell:
+            self._nav_prev_widget = current
+        self.stackedWidget.setCurrentWidget(shell, popOut=False)
+        shell.start()
+        self.navigationInterface.setCurrentItem(self._route_key_for(key))
+        QTimer.singleShot(16, self, lambda k=key: self._finish_deferred_switch(k))
+        return None
+
+    def _finish_deferred_switch(self, key: str):
+        """Build and show the page for a deferred sidebar click, unless superseded."""
+        if self._closing or self._pending_nav_key != key:
+            return None
+        try:
+            interface = self._materialize_interface(key)
+        except BaseException:
+            # Never leave the user on a spinner: go back to the previous page.
+            self._pending_nav_key = None
+            self._stop_loading_shell()
+            previous = self._nav_prev_widget
+            if previous is not None and previous is not self._nav_loading_shell:
+                self.stackedWidget.setCurrentWidget(previous, popOut=False)
+            raise
+        self._pending_nav_key = None
+        self._stop_loading_shell()
+        self._nav_prev_widget = None
+        self.switchTo(interface)
+        return interface
 
     def _register_nav_entry(self, key: str, icon, text: str, position, *, interface: QFrame | None):
         """Register sidebar entry. With interface: first-visit already constructed; without: deferred."""
@@ -2619,6 +2901,13 @@ class AcggrMainWindow(ScriptWindowBase):
 
     def closeEvent(self, event):
         event.accept()
+        self._closing = True
+        self._pending_nav_key = None
+        self._stop_loading_shell()
+        if self._webengine_prewarm_scheduled or "ui.core.browser.prewarm" in sys.modules:
+            from ui.core.browser.prewarm import cancel_webengine_disk_prewarm
+
+            cancel_webengine_disk_prewarm()
         # Autosave is debounced, so an edit made just before closing is still
         # pending. Flush it while the widgets (and their values) still exist.
         setting = getattr(self, "settingInterface", None)
