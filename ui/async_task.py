@@ -357,8 +357,8 @@ class _TooltipEntry:
 
 class TaskTooltipStack:
     TOOLTIP_VERTICAL_SPACING = 64
-    TOOLTIP_TOP_MARGIN = 20
-    TOOLTIP_RIGHT_MARGIN = 30
+    TOOLTIP_BOTTOM_MARGIN = 24
+    TOOLTIP_RIGHT_MARGIN = 24
     CLOSE_DELAY_MS = 1000
 
     def __init__(self, default_parent: QWidget):
@@ -424,9 +424,18 @@ class TaskTooltipStack:
             for entry in self._entries.values()
             if entry.parent is parent and not entry.custom_position
         ]
+        # Bottom-right anchor: the top-right corner hosts each page's action buttons.
         for index, entry in enumerate(auto_entries):
-            x = parent.width() - entry.tooltip.width() - self.TOOLTIP_RIGHT_MARGIN
-            y = self.TOOLTIP_TOP_MARGIN + index * self.TOOLTIP_VERTICAL_SPACING
+            if entry.tooltip.width() <= 0 or entry.tooltip.height() <= 0:
+                entry.tooltip.adjustSize()
+            x = max(12, parent.width() - entry.tooltip.width() - self.TOOLTIP_RIGHT_MARGIN)
+            y = max(
+                12,
+                parent.height()
+                - entry.tooltip.height()
+                - self.TOOLTIP_BOTTOM_MARGIN
+                - index * self.TOOLTIP_VERTICAL_SPACING,
+            )
             entry.tooltip.move(x, y)
 
 

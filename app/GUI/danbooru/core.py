@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import time
 import typing as t
 from dataclasses import dataclass, field
@@ -179,6 +180,8 @@ class _DanbooruSearchDispatch:
     token: int
     replace: bool
     task_prefix: str
+    #: True = 启动期 pin tab 的后台静默搜索（离屏结果推迟渲染，失败不弹全局提示）。
+    background: bool = False
 
     def task_id(self) -> str:
         return f"danbooru-{self.task_prefix}-{self.tab_id}-{self.token}"
@@ -401,6 +404,8 @@ class DanbooruSearchController:
         self.log = _script_logger()
         self._preview_loader: t.Optional["DanbooruPreviewLoader"] = None
         self._preview_loader_bound = False
+        #: 离屏 tab 已到达但尚未渲染的搜索结果；用户切入该 tab 时由 ``flush_pending_render`` 落地。
+        self._pending_render: dict[str, tuple[_DanbooruSearchDispatch, list[DanbooruPost]]] = {}
 
     def bind_preview_loader(self, loader: "DanbooruPreviewLoader"):
         """Wire the shared preview loader into this controller's slots.
@@ -415,11 +420,12 @@ class DanbooruSearchController:
         loader.failed.connect(self._on_preview_failed)
         loader.challenge.connect(self._on_preview_challenge)
 
-    def start_search(self, tab_id: str, query: str, *, order: str | None = None):
+    def start_search(self, tab_id: str, query: str, *, order: str | None = None, background: bool = False):
         tab = self.interface.tabs.get(tab_id)
         state = self.interface.tab_states.get(tab_id)
         if tab is None or state is None:
             return
+        self._pending_render.pop(tab_id, None)
         canonical_term = DanbooruSearchQuery.normalize(query)
         token = state.begin_request()
         tab.clear_results(query=canonical_term)
@@ -429,10 +435,11 @@ class DanbooruSearchController:
         if order is not None:
             state.sort_mode = str(order or "")
         tab.set_loading(True)
-        self.interface.sync_page_nav(tab_id)
+        if not background:
+            self.interface.sync_page_nav(tab_id)
         self._submit_search_request(
             tab_id=tab_id, query=state.query, order=state.sort_mode, page=1,
-            token=token, replace=True, task_prefix="search",
+            token=token, replace=True, task_prefix="search", background=background,
         )
 
     def jump_to_page(self, tab_id: str, page: int) -> bool:
@@ -487,10 +494,11 @@ class DanbooruSearchController:
         token: int,
         replace: bool,
         task_prefix: str,
+        background: bool = False,
     ) -> None:
         dispatch = _DanbooruSearchDispatch(
             tab_id=tab_id, query=query, order=order, page=page,
-            token=token, replace=replace, task_prefix=task_prefix,
+            token=token, replace=replace, task_prefix=task_prefix, background=background,
         )
         self.interface._log_search_request(dispatch.tab_id, dispatch.query, dispatch.order, dispatch.page, DANBOORU_PAGE_SIZE)
         execute_danbooru_task(
@@ -517,6 +525,10 @@ class DanbooruSearchController:
         state.mark_loaded_page(posts, dispatch.page, replace=dispatch.replace)
         self.interface.tab_mgr.update_title(dispatch.tab_id, state.query)
         self.interface.tab_mgr.set_httpx_status(dispatch.tab_id, f"httpx 200/{len(posts)}", cls="theme-success")
+        if dispatch.tab_id != self.interface.tab_mgr.active_tab_id():
+            self._defer_offscreen_render(dispatch, tab, posts)
+            return
+        self.interface.tab_mgr.on_bg_pin_io_finished(dispatch.tab_id)
         if dispatch.replace:
             self._schedule_count_fetch(dispatch)
         if not posts and dispatch.replace:
@@ -532,6 +544,39 @@ class DanbooruSearchController:
             return
         self.interface.tab_mgr.set_tip(dispatch.tab_id, f"rendering {len(posts)} posts...", cls="theme-tip")
         QtCore.QTimer.singleShot(0, lambda current=dispatch, payload=list(posts): self._append_search_success(current, payload))
+
+    def _defer_offscreen_render(
+        self, dispatch: _DanbooruSearchDispatch, tab: "DanbooruTabWidget", posts: list[DanbooruPost],
+    ):
+        """离屏 tab 的搜索成功：只更新轻量元数据，卡片 / 缩略图 / 总数查询全部推迟到切入时。"""
+        tab.set_loading(False)
+        if posts:
+            pending = self._pending_render.get(dispatch.tab_id)
+            if pending is None or dispatch.replace:
+                self._pending_render[dispatch.tab_id] = (dispatch, list(posts))
+            else:
+                # 追加页：沿用首批的 replace 语义，但令牌换成最新请求的。
+                first_dispatch, first_posts = pending
+                merged = dataclasses.replace(dispatch, replace=first_dispatch.replace)
+                self._pending_render[dispatch.tab_id] = (merged, first_posts + list(posts))
+        self.interface.tab_mgr.on_bg_pin_io_finished(dispatch.tab_id)
+
+    def flush_pending_render(self, tab_id: str) -> bool:
+        """用户切入 tab：把离屏期间缓存的结果立即渲染成卡片（零网络等待）。"""
+        pending = self._pending_render.pop(tab_id, None)
+        if pending is None:
+            return False
+        dispatch, posts = pending
+        state = self.interface.tab_states.get(tab_id)
+        if state is None or tab_id not in self.interface.tabs or dispatch.token != state.request_token:
+            return False
+        self._append_search_success(dispatch, posts)
+        if dispatch.replace:
+            self._schedule_count_fetch(dispatch)
+        return True
+
+    def discard_pending_render(self, tab_id: str) -> None:
+        self._pending_render.pop(tab_id, None)
 
     def _append_search_success(self, dispatch: _DanbooruSearchDispatch, posts: list[DanbooruPost]):
         tab = self.interface.tabs.get(dispatch.tab_id)
@@ -600,10 +645,25 @@ class DanbooruSearchController:
         if tab is None or state is None or dispatch.token != state.request_token:
             return
         tab.set_loading(False)
+        if self._finish_offscreen_failure(dispatch, "verification required"):
+            return
+        self.interface.tab_mgr.on_bg_pin_io_finished(dispatch.tab_id)
         self.interface.sync_page_nav(dispatch.tab_id)
         self.interface.challenge_controller.submit(
             dispatch.tab_id, challenge, dispatch.retry_callback(self), retry_key=dispatch.challenge_retry_key(),
         )
+
+    def _finish_offscreen_failure(self, dispatch: _DanbooruSearchDispatch, status: str) -> bool:
+        """离屏 tab 的失败：只在该 tab 上记状态、释放后台槽，不在用户当前 tab 上弹全局提示。
+
+        返回 True 表示已处理（调用方直接 return）。切入该 tab 时会前台重试。
+        """
+        if dispatch.tab_id == self.interface.tab_mgr.active_tab_id():
+            return False
+        self.interface.tab_mgr.set_httpx_status(dispatch.tab_id, status, cls="theme-err")
+        self.interface.tab_mgr.mark_bg_pin_failed(dispatch.tab_id)
+        self.interface.tab_mgr.on_bg_pin_io_finished(dispatch.tab_id)
+        return True
 
     def handle_search_error(self, dispatch: _DanbooruSearchDispatch, error: str):
         tab = self.interface.tabs.get(dispatch.tab_id)
@@ -611,6 +671,9 @@ class DanbooruSearchController:
         if tab is None or state is None or dispatch.token != state.request_token:
             return
         tab.set_loading(False)
+        if self._finish_offscreen_failure(dispatch, DANBOORU_SEARCH_ERROR_STATUS):
+            return
+        self.interface.tab_mgr.on_bg_pin_io_finished(dispatch.tab_id)
         self.interface.sync_page_nav(dispatch.tab_id)
         if DANBOORU_CHALLENGE_ERROR_MARKER in str(error or ""):
             self.interface.detail_preview_controller.handle_page_load_failed(dispatch.tab_id, "Need browser verification")
@@ -786,6 +849,10 @@ class DanbooruSearchController:
 class DanbooruDownloadController:
     def __init__(self, interface: "DanbooruInterface"):
         self.interface = interface
+        #: 下载进度环的账本：批量 / 单张提交可能重叠，统一累计总数与已完成数。
+        self._active_batches = 0
+        self._batch_total = 0
+        self._batch_done = 0
 
     def selected_posts_for_tab(self, tab_id: str) -> list[DanbooruPost]:
         state = self.interface.tab_states.get(tab_id)
@@ -826,11 +893,34 @@ class DanbooruDownloadController:
                 )
             )
 
+        self._active_batches += 1
+        self._batch_total += len(posts)
+        self.interface.set_download_busy(True, done=self._batch_done, total=self._batch_total)
         execute_danbooru_task(
             self.interface.task_mgr,
-            submit_task, success_callback=success_callback,
-            error_callback=lambda err: self.interface._show_task_error(err, 6000), task_id=task_id,
+            submit_task,
+            success_callback=lambda plan: self._finish_batch(success_callback, plan),
+            error_callback=self._fail_batch, task_id=task_id,
         )
+
+    def _finish_batch(self, success_callback, plan):
+        try:
+            success_callback(plan)
+        finally:
+            self._release_batch()
+
+    def _fail_batch(self, err):
+        try:
+            self.interface._show_task_error(err, 6000)
+        finally:
+            self._release_batch()
+
+    def _release_batch(self):
+        self._active_batches = max(0, self._active_batches - 1)
+        if self._active_batches == 0:
+            self._batch_total = 0
+            self._batch_done = 0
+            self.interface.set_download_busy(False)
 
     def handle_submission_result(self, tab_id: str, plan, batch: bool):
         content = f"{len(plan.deduped_skipped)} skipped, {len(plan.to_submit)} completed, {len(plan.failed_pre_submit)} failed"
@@ -843,6 +933,10 @@ class DanbooruDownloadController:
             self.interface._update_batch_button(tab_id)
 
     def on_download_result(self, md5_value: str, success: bool):
+        if self._active_batches > 0:
+            # download_result_signal 队列到 GUI 线程后才进来，账本只在主线程改。
+            self._batch_done = min(self._batch_total, self._batch_done + 1)
+            self.interface.set_download_busy(True, done=self._batch_done, total=self._batch_total)
         if success:
             self.interface.sql_recorder.add(md5_value)
             self.interface.apply_downloaded_post(md5_value)

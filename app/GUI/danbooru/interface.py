@@ -9,9 +9,8 @@ from threading import Lock
 
 from PySide6 import QtCore
 from PySide6.QtCore import QSize, Qt, qtTrId, Signal
-from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLineEdit, QPlainTextEdit, QStackedWidget, QTextEdit, QVBoxLayout, QWidget
-from qfluentwidgets import PlainTextEdit as FluentPlainTextEdit
+from PySide6.QtGui import QIcon, QKeySequence, QShortcut
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QStackedWidget, QVBoxLayout, QWidget
 from qfluentwidgets import (
     Action, ComboBox, FluentIcon as FIF, FlyoutAnimationType, InfoBar, InfoBarPosition,
     PrimaryToolButton, ProgressBar, RoundMenu, StrongBodyLabel, SubtitleLabel, TabBar,
@@ -57,6 +56,9 @@ from .viewer import DanbooruImageViewer
 # can close the detail viewer first and land on the tab grid next, so the viewer close
 # and the tab close share one debounce timestamp.
 MIDDLE_CLICK_CLOSE_DEBOUNCE_MS = 400
+#: 启动时 pinTabsGroup 后台静默 IO：同时在飞的最大搜索数 / 排空队列的错峰间隔（毫秒）。
+MAX_BG_PIN_CONCURRENCY = 2
+BG_PIN_STAGGER_MS = 180
 
 
 class _ViewerSpeedProbe(QtCore.QRunnable):
@@ -249,7 +251,7 @@ class DanbooruInterface(QFrame):
         self.image_viewer.previous_requested.connect(lambda: self.detail_preview_controller.open_adjacent(-1))
         self.image_viewer.next_requested.connect(lambda: self.detail_preview_controller.open_adjacent(1))
         self.image_viewer.closed.connect(self.detail_preview_controller.clear_context)
-        self._install_key_event_filter()
+        self._install_keypad_shortcuts()
         theme_mgr.subscribe(self._apply_theme)
         self.setupUi()
         self._apply_theme()
@@ -272,10 +274,31 @@ class DanbooruInterface(QFrame):
         """
         self.image_viewer.keep_top_hint(bool(enabled))
 
-    def _install_key_event_filter(self):
-        application = QApplication.instance()
-        if application is not None:
-            application.installEventFilter(self)
+    def _install_keypad_shortcuts(self) -> None:
+        """小键盘 4/5/6 快捷键。
+
+        不能用 QApplication 级 Python eventFilter：事件派发时 PySide 会把任意
+        QObject 包成 Python 对象，命中销毁中的对象即段错误（plans/mac-err.md）。
+        QShortcut 的匹配在 Qt C++ 侧完成；可编辑控件接受 ShortcutOverride，
+        数字/方向键在输入框内不会被抢走。
+        """
+        keypad = Qt.KeyboardModifier.KeypadModifier.value
+        bindings = (
+            ((Qt.Key.Key_4, Qt.Key.Key_Left), Qt.Key.Key_4),
+            ((Qt.Key.Key_5, getattr(Qt.Key, "Key_Clear", None)), Qt.Key.Key_5),
+            ((Qt.Key.Key_6, Qt.Key.Key_Right), Qt.Key.Key_6),
+        )
+        self._keypad_shortcuts = []
+        for keys, action in bindings:
+            for key in keys:
+                if key is None:
+                    continue
+                shortcut = QShortcut(
+                    QKeySequence(keypad | key.value), self,
+                    context=Qt.ShortcutContext.ApplicationShortcut,
+                )
+                shortcut.activated.connect(lambda action=action: self._handle_keypad_press(action))
+                self._keypad_shortcuts.append(shortcut)
 
     def _install_tab_context_menu_filter(self, tab_bar: TabBar):
         """tab 右键菜单走 ``MonkeyPatch.rbutton_menu_tabBar``（Fluent
@@ -308,11 +331,6 @@ class DanbooruInterface(QFrame):
         view = DanbooruPinTabsFlyout(entries, self)
         view.tab_selected.connect(self.tab_mgr.set_current)
         CustomFlyout.make(view, self.pin_badge_btn, self.window(), aniType=FlyoutAnimationType.DROP_DOWN)
-
-    def eventFilter(self, obj, event):
-        if self._handle_interface_key_press(obj, event):
-            return True
-        return super().eventFilter(obj, event)
 
     def setupUi(self):
         self.main_layout = QVBoxLayout(self)
@@ -362,6 +380,9 @@ class DanbooruInterface(QFrame):
         self.batch_download_btn.setDisabled(True)
         self.batch_download_badge = CountBadge(parent=self, target=self.batch_download_btn)
         self.batch_download_badge.hide()
+        # 下载有确定进度（done/total）：双环变种，busy 时取代 batch_download_btn 槽位。
+        self.download_ring_host = BusyRingHost.make(self, self.batch_download_btn, determinate=True,
+                                                    object_name="DanbooruDownloadRingHost")
         title_row.addWidget(self.title_block, 1)
         title_row.addLayout(zoomBtnGroup)
         title_row.addWidget(self.funcBtn)
@@ -369,6 +390,7 @@ class DanbooruInterface(QFrame):
         title_row.addWidget(self.favTranslateRingHost, 0, Qt.AlignVCenter)
         title_row.addWidget(self.openBtn)
         title_row.addWidget(self.batch_download_btn)
+        title_row.addWidget(self.download_ring_host, 0, Qt.AlignVCenter)
         self.main_layout.addLayout(title_row)
         self._title_row_layout = title_row
 
@@ -568,35 +590,20 @@ class DanbooruInterface(QFrame):
         self.page_nav.reposition()
         self.sync_page_nav()
 
-    def eventFilter(self, obj, event):
-        if self._handle_interface_key_press(obj, event):
-            return True
-        return super().eventFilter(obj, event)
-
-    def _handle_interface_key_press(self, obj, event) -> bool:
-        if event.type() != QtCore.QEvent.KeyPress:
-            return False
+    def _handle_keypad_press(self, key) -> None:
+        # QShortcut 已消费按键：即便当前活动窗口是详情浮窗，这里也只静默返回。
         if not self._is_active_interface_key_target():
-            return False
-        if self._is_editable_key_target(obj):
-            return False
-        if not event.modifiers() & Qt.KeypadModifier:
-            return False
+            return
         active_tab = self._active_tab_widget()
         if active_tab is None:
-            return False
-        key = event.key()
-        if key in (Qt.Key_4, Qt.Key_Left):
+            return
+        if key == Qt.Key.Key_4:
             active_tab.apply_first_extra_search()
-        elif key in self._keypad_num5_keys():
+        elif key == Qt.Key.Key_5:
             if active_tab.favorite_btn.isEnabled():
                 active_tab.favorite_btn.click()
-        elif key in (Qt.Key_6, Qt.Key_Right):
-            active_tab.apply_score_sort_search()
         else:
-            return False
-        event.accept()
-        return True
+            active_tab.apply_score_sort_search()
 
     def _is_active_interface_key_target(self) -> bool:
         if not self.isVisible():
@@ -604,28 +611,15 @@ class DanbooruInterface(QFrame):
         active_window = QApplication.activeWindow()
         return active_window is not None and active_window is self.window()
 
-    @staticmethod
-    def _is_editable_key_target(obj) -> bool:
-        editable_widgets = (QLineEdit, QTextEdit, QPlainTextEdit, FluentPlainTextEdit)
-        focus_widget = QApplication.focusWidget()
-        return isinstance(focus_widget, editable_widgets) or isinstance(obj, editable_widgets)
-
     def _active_tab_widget(self) -> t.Optional[DanbooruTabWidget]:
         tab_id = self.tab_mgr.active_tab_id()
         return self.tabs.get(tab_id) if tab_id else None
 
-    @staticmethod
-    def _keypad_num5_keys() -> set:
-        keys = {Qt.Key_5}
-        key_clear = getattr(Qt, "Key_Clear", None)
-        if key_clear is not None:
-            keys.add(key_clear)
-        return keys
-
     class _ZoomMgr:
         def __init__(self, interface: "DanbooruInterface"):
             self.interface = interface
-            self.zoom_index = int(danbooru_cfg.zoom_index.value)
+            # 配置值可能越界（旧档位表更短 / 手改配置）：夹到合法区间，避免 IndexError。
+            self.zoom_index = max(0, min(int(danbooru_cfg.zoom_index.value), len(CARD_ZOOM_METRICS) - 1))
             self.generation = 0
 
         def current_metrics(self) -> DanbooruCardMetrics:
@@ -690,6 +684,10 @@ class DanbooruInterface(QFrame):
             self._restoring_pin_tabs = False
             #: sync_pin_group 同步重入闸：setFixedWidth → 布局 → 滚动条信号 → 再进本方法。
             self._syncing_pin_group = False
+            #: pin tab 启动期后台静默 IO：待启动队列 / 在飞集合 / 后台失败（激活时前台重试）。
+            self._bg_pin_queue: list[str] = []
+            self._bg_pin_inflight: set[str] = set()
+            self._bg_pin_failed: set[str] = set()
 
         def create(self, initial_query: str = "", auto_search: bool = False) -> str:
             self.counter += 1
@@ -775,21 +773,105 @@ class DanbooruInterface(QFrame):
             )
 
         def restore_pin_tabs(self):
-            """进入 danbooru 页时**懒加载**所有 pin tab。
+            """进入 danbooru 页时恢复 pin tab：首个 pin tab 下一帧自动首屏加载，其余离屏错峰静默 IO。
 
-            「懒」= 推迟到本页首次构造才做（不是不加载）：每个 pin tab 都要
-            建 widget **并真正发起一次搜索**，否则用户看到的是一个空壳 tab。
+            构造期不发同步请求（不阻塞侧栏切进 interface）；若存在 pin tab，默认激活首个
+            pin tab 并经 ``QTimer.singleShot(0)`` 立刻前台加载与渲染；其余离屏 pin tab 进入
+            后台队列，按 ``BG_PIN_STAGGER_MS`` 错峰、最多 ``MAX_BG_PIN_CONCURRENCY`` 路并发
+            静默拉取数据，切入时再渲染（见 ``DanbooruSearchController.flush_pending_render``）。
             """
+            previous_tab_id = self.active_tab_id()
+            restored: list[str] = []
             self._restoring_pin_tabs = True
             try:
                 for query in danbooru_cfg.get_pin_tabs():
-                    tab_id = self.create(initial_query=query, auto_search=True)
+                    tab_id = self.create(initial_query=query, auto_search=False)
                     self.pin_tab(tab_id)
+                    restored.append(tab_id)
             finally:
                 self._restoring_pin_tabs = False
+            if restored:
+                first_pin = restored[0]
+                self.set_current(first_pin)
+            elif previous_tab_id and previous_tab_id in self.interface.tabs:
+                self.set_current(previous_tab_id)
             self.sync_pin_group()
             self.update_chrome()
             self.sync_bar_width()
+            if restored:
+                first_pin = restored[0]
+                QtCore.QTimer.singleShot(
+                    0,
+                    self.interface,
+                    lambda tid=first_pin: self._start_initial_pin_tab(tid),
+                )
+            self._bg_pin_queue.extend(
+                tab_id for tab_id in restored[1:]
+                if tab_id != self.active_tab_id() and tab_id not in self._bg_pin_queue
+            )
+            self._schedule_bg_pin_drain()
+
+        def _start_initial_pin_tab(self, tab_id: str):
+            """首帧后自动启动当前前置 pin tab 的前台加载，不阻塞切页构造。"""
+            state = self.interface.tab_states.get(tab_id)
+            if state is None or tab_id not in self.interface.tabs:
+                return
+            if state.request_token > 0 or state.has_loaded_once or state.loading:
+                return
+            if tab_id == self.active_tab_id():
+                self.interface.search_controller.start_search(tab_id, state.query)
+            elif tab_id not in self._bg_pin_queue and tab_id not in self._bg_pin_inflight:
+                self._bg_pin_queue.insert(0, tab_id)
+                self._schedule_bg_pin_drain()
+
+        def _schedule_bg_pin_drain(self):
+            if self._bg_pin_queue:
+                QtCore.QTimer.singleShot(BG_PIN_STAGGER_MS, self.interface, self._drain_bg_pin_queue)
+
+        def _drain_bg_pin_queue(self):
+            """按并发上限从队首取 pin tab 发起后台静默搜索。"""
+            while self._bg_pin_queue and len(self._bg_pin_inflight) < MAX_BG_PIN_CONCURRENCY:
+                tab_id = self._bg_pin_queue.pop(0)
+                state = self.interface.tab_states.get(tab_id)
+                if state is None or tab_id not in self.interface.tabs:
+                    continue
+                if state.request_token > 0 or state.has_loaded_once or state.loading:
+                    continue
+                if tab_id == self.active_tab_id():
+                    self.interface.search_controller.start_search(tab_id, state.query)
+                    continue
+                self._bg_pin_inflight.add(tab_id)
+                self.interface.search_controller.start_search(tab_id, state.query, background=True)
+
+        def on_bg_pin_io_finished(self, tab_id: str):
+            """后台 IO 收口（成功 / 失败 / 验证挑战）：释放并发槽，错峰拉起下一个。"""
+            if tab_id not in self._bg_pin_inflight:
+                return
+            self._bg_pin_inflight.discard(tab_id)
+            self._schedule_bg_pin_drain()
+
+        def mark_bg_pin_failed(self, tab_id: str):
+            """后台静默加载失败：只记账，用户切入该 tab 时走前台重试。"""
+            self._bg_pin_failed.add(tab_id)
+
+        def _promote_on_activation(self, tab_id: str):
+            """用户切入 tab：已预取的结果零等待落地；未启动 / 后台失败的立即前台搜索。"""
+            if self._restoring_pin_tabs:
+                return
+            controller = self.interface.search_controller
+            if controller.flush_pending_render(tab_id):
+                return
+            state = self.interface.tab_states.get(tab_id)
+            if state is None:
+                return
+            if tab_id in self._bg_pin_queue:
+                self._bg_pin_queue.remove(tab_id)
+                controller.start_search(tab_id, state.query)
+                return
+            if tab_id in self._bg_pin_failed:
+                self._bg_pin_failed.discard(tab_id)
+                if not state.loading and state.query:
+                    controller.start_search(tab_id, state.query)
 
         @staticmethod
         def _tab_items_width(tab_bar: TabBar) -> int:
@@ -864,6 +946,13 @@ class DanbooruInterface(QFrame):
             self.httpx_status.pop(tab_id, None)
             self.drop_activation(tab_id)
             self.interface.zoom_mgr.forget(tab_id)
+            if tab_id in self._bg_pin_queue:
+                self._bg_pin_queue.remove(tab_id)
+            self._bg_pin_failed.discard(tab_id)
+            self.interface.search_controller.discard_pending_render(tab_id)
+            if tab_id in self._bg_pin_inflight:
+                self._bg_pin_inflight.discard(tab_id)
+                self._schedule_bg_pin_drain()
             if tab is None:
                 return
             if self.interface.detail_preview_controller.current_tab_id == tab_id and self.interface.image_viewer.isVisible():
@@ -904,6 +993,7 @@ class DanbooruInterface(QFrame):
             self.record_activation(tab_id)
             self.interface._update_batch_button(tab_id)
             self.interface.sync_page_nav(tab_id)
+            self._promote_on_activation(tab_id)
 
         def activate_tab_chrome(self, tab_id: str):
             """把「当前 tab」的选中态落到它所在的栏（pin 栏/常规栏互不抢 current）。
@@ -1098,11 +1188,27 @@ class DanbooruInterface(QFrame):
         state = self.tab_states.get(tab_id)
         count = len(state.selected_post_ids) if state else 0
         self.batch_download_btn.setDisabled(count == 0)
-        if count <= 0:
+        if count <= 0 or not self.download_ring_host.isHidden():
+            # 下载进度环占着槽位时，计数角标不能飘在转圈上。
             self.batch_download_badge.hide()
             return
         self.batch_download_badge.set_count(count)
         self.batch_download_badge.show()
+
+    def set_download_busy(self, busy: bool, *, done: int = 0, total: int = 0) -> None:
+        """下载进度环开关：busy 时环取代下载按钮槽位并显示 done/total 百分比。"""
+        if busy:
+            self.batch_download_badge.hide()
+            pct = min(100, max(0, int(done * 100 / total))) if total > 0 else 0
+            self.download_ring_host.set_value(pct)
+            self.download_ring_host.set_busy(True)
+            if total > 0:
+                self.download_ring_host.setToolTip(f"{done} / {total}")
+            return
+        self.download_ring_host.set_busy(False)
+        self.download_ring_host.set_value(0)
+        self.download_ring_host.setToolTip("")
+        self._update_batch_button(self.tab_mgr.active_tab_id())
 
     def apply_downloaded_post(self, md5_value: str):
         # Zoom-pattern push: mark every tab dirty (O(1)/tab); only the active tab
