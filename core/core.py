@@ -2,7 +2,13 @@ import re
 import typing as t
 from dataclasses import dataclass
 
-from core.variables import ASSETS_FALLBACK, GITHUB_PRESET_BASE, IMGBED_ASSET_OBJECTS
+from core.variables import (
+    ACGGR_UPDATER_RELEASE_BASE,
+    ASSETS_FALLBACK,
+    GITHUB_PRESET_BASE,
+    IMGBED_ASSET_OBJECTS,
+    UPDATER_CHANNEL_ASSETS,
+)
 
 ILLEGAL_FILENAME_RE = re.compile(r'[|:<>?*"\\/]')
 
@@ -16,16 +22,28 @@ def sanitize_for_path(name: str) -> str:
 
 @dataclass(frozen=True)
 class ManagedAsset:
-    """托管 preset 下载源 (GitHub preset 主源，ImgBed res 兜底)。"""
+    """托管 preset 下载源 (GitHub preset 主源，ImgBed res 兜底)。
+
+    ``UPDATER_CHANNEL_ASSETS`` 里的资产（pawchive.db）单源走本仓 ``updater`` release，
+    不回落 ComicGUISpider preset / ImgBed。
+    """
 
     logical_name: str
 
     @property
+    def _is_updater_channel(self) -> bool:
+        return self.logical_name.strip() in UPDATER_CHANNEL_ASSETS
+
+    @property
     def github_url(self) -> str:
+        if self._is_updater_channel:
+            return f"{ACGGR_UPDATER_RELEASE_BASE.rstrip('/')}/{self.logical_name.strip().lstrip('/')}"
         return f"{GITHUB_PRESET_BASE.rstrip('/')}/{self.logical_name.lstrip('/')}"
 
     @property
     def fallback_url(self) -> t.Optional[str]:
+        if self._is_updater_channel:
+            return None
         object_name = IMGBED_ASSET_OBJECTS.get(self.logical_name.strip())
         if not object_name:
             return None

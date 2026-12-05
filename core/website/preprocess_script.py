@@ -47,6 +47,7 @@ class ReleaseAssetResult:
     cache_expired: bool
     db_path: t.Any
     errors: tuple[str, ...] = ()
+    downloaded: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,11 +156,22 @@ class ScriptEntryState:
         }
 
 
+def _validator_verdict(verdict: t.Any) -> tuple[bool, str]:
+    """Normalise a validator result: ``(ok, reason)`` tuple or a bare truthy value."""
+    if isinstance(verdict, tuple):
+        return bool(verdict[0]), str(verdict[1]) if len(verdict) > 1 else ""
+    return bool(verdict), ""
+
+
 class ReleaseAssetCache:
     def __init__(
         self, *, name: str, db_path, download_urls: tuple[str, ...], data_client: httpx.AsyncClient,
         progress_callback=None, label: str | None = None, timeout: int = 30, cache_ttl_hours: int = 480,
+        validator: t.Callable[[t.Any], t.Any] | None = None,
     ):
+        # ``validator(tmp_path)`` runs on the downloaded temp file *before* it may replace
+        # ``db_path``: a corrupted / HTML / empty response must never clobber a working db.
+        self.validator = validator
         self.name = name
         self.db_path = db_path
         self.download_urls = download_urls
@@ -170,13 +182,32 @@ class ReleaseAssetCache:
         self.cache_ttl_hours = cache_ttl_hours
         self.cache = _EntryCache(self.db_path)
 
-    async def ensure(self) -> ReleaseAssetResult:
-        cached_db_path = self.cache.run(lambda: None, self.cache_ttl_hours)
-        if cached_db_path:
-            return ReleaseAssetResult(True, True, False, t.cast(t.Any, cached_db_path))
+    def is_expired(self, *, expiry_hours: int = 168) -> bool:
+        """True when ``db_path`` is missing or its mtime is older than ``expiry_hours``."""
+        import time
+        from pathlib import Path
+
+        try:
+            mtime = Path(self.db_path).stat().st_mtime
+        except OSError:
+            return True
+        return (time.time() - mtime) > expiry_hours * 3600
+
+    async def ensure(self, *, force_refresh: bool = False) -> ReleaseAssetResult:
+        """Serve the cached db while fresh; ``force_refresh`` skips the TTL check (SWR refresh).
+
+        A forced refresh that fails download / validation leaves the existing db untouched
+        (``ready=False``, ``downloaded=False``); callers keep serving the local file.
+        """
+        if not force_refresh:
+            cached_db_path = self.cache.run(lambda: None, self.cache_ttl_hours)
+            if cached_db_path:
+                return ReleaseAssetResult(True, True, False, t.cast(t.Any, cached_db_path))
+        else:
+            self.cache.run(lambda: None, self.cache_ttl_hours)
         self._emit_legacy_download_start()
         ready, errors = await self._download()
-        return ReleaseAssetResult(ready, False, self.cache.state == "expired", self.db_path, tuple(errors))
+        return ReleaseAssetResult(ready, False, self.cache.state == "expired", self.db_path, tuple(errors), downloaded=ready)
 
     def _emit_legacy_download_start(self) -> None:
         progress_start = getattr(self.progress_callback, "download_start", None)
@@ -209,6 +240,10 @@ class ReleaseAssetCache:
                                 file_obj.write(chunk)
                                 if callable(progress_advance):
                                     progress_advance(len(chunk), label=self.label, total_bytes=total_bytes)
+                    if self.validator is not None:
+                        ok, reason = _validator_verdict(self.validator(tmp_path))
+                        if not ok:
+                            raise ValueError(f"downloaded {self.name} asset failed validation: {reason or 'invalid'}")
                     import os
 
                     os.replace(str(tmp_path), str(self.db_path))
@@ -255,12 +290,14 @@ class _EntryCache:
 class ScriptEntryReleaseAsset(ReleaseAssetCache):
     def __init__(self, data_client: httpx.AsyncClient, progress_callback=None):
         from core.website.pawchive import authors_db_path
+        from core.website.pawchive.db import pawchive_db_valid
 
         descriptor = _script_entry_descriptor()
         super().__init__(
             name=descriptor.slug, db_path=authors_db_path(),
             download_urls=ManagedAsset(descriptor.asset_logical_name).urls,
             data_client=data_client, progress_callback=progress_callback, timeout=60,
+            validator=pawchive_db_valid,
         )
 
 

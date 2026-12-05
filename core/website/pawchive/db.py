@@ -34,6 +34,7 @@ class PawchiveAuthor:
 @dataclass(frozen=True, slots=True)
 class AuthorQuery:
     text: str = ""
+    service: str = ""
     favorite_ids: tuple[str, ...] | None = None
     sort_column: str = "favorited"
     sort_desc: bool = True
@@ -202,36 +203,49 @@ class PawchiveAuthorsDb:
     def fts_ready(self) -> bool:
         if self._fts_ready_cached is not None:
             return self._fts_ready_cached
-        if not self.db_path.exists():
+        if not self.db_path.is_file():
             self._fts_ready_cached = False
             return False
-        with closing(self._connect()) as conn:
-            if not self._fts_table_exists(conn):
+        try:
+            if self.db_path.stat().st_size == 0:
                 self._fts_ready_cached = False
                 return False
-            # Support both old 'kemono_db_meta' and new 'pawchive_db_meta' table names
-            for meta_name in ("pawchive_db_meta", "kemono_db_meta"):
-                meta_exists = conn.execute(
-                    f"SELECT 1 FROM sqlite_master WHERE type='table' AND name='{meta_name}'"
+        except OSError:
+            self._fts_ready_cached = False
+            return False
+        try:
+            with closing(_readonly_connect(self.db_path)) as conn:
+                if not self._fts_table_exists(conn):
+                    self._fts_ready_cached = False
+                    return False
+                # Support both old 'kemono_db_meta' and new 'pawchive_db_meta' table names
+                meta_exists = None
+                meta_name = "pawchive_db_meta"
+                for meta_name in ("pawchive_db_meta", "kemono_db_meta"):
+                    meta_exists = conn.execute(
+                        f"SELECT 1 FROM sqlite_master WHERE type='table' AND name='{meta_name}'"
+                    ).fetchone()
+                    if meta_exists is not None:
+                        break
+                if meta_exists is None:
+                    self._fts_ready_cached = False
+                    return False
+                meta = conn.execute(
+                    f"SELECT value FROM {meta_name} WHERE key='fts_built'"
                 ).fetchone()
-                if meta_exists is not None:
-                    break
-            if meta_exists is None:
-                self._fts_ready_cached = False
-                return False
-            meta = conn.execute(
-                f"SELECT value FROM {meta_name} WHERE key='fts_built'"
-            ).fetchone()
-            if meta is None or meta[0] != "1":
-                self._fts_ready_cached = False
-                return False
-            authors_count = conn.execute("SELECT COUNT(*) FROM authors").fetchone()[0]
-            fts_count = conn.execute("SELECT COUNT(*) FROM authors_fts").fetchone()[0]
-            # 0 行库不能算"就绪"：`0 == 0` 会让空壳库通过索引门禁。判据本体是
-            # `pawchive_db_valid`，这里只把同一个"非空"前提补齐，避免两套语义打架。
-            ready = int(authors_count) > 0 and int(authors_count) == int(fts_count)
-            self._fts_ready_cached = ready
-            return ready
+                if meta is None or meta[0] != "1":
+                    self._fts_ready_cached = False
+                    return False
+                authors_count = conn.execute("SELECT COUNT(*) FROM authors").fetchone()[0]
+                fts_count = conn.execute("SELECT COUNT(*) FROM authors_fts").fetchone()[0]
+                # 0 行库不能算"就绪"：`0 == 0` 会让空壳库通过索引门禁。判据本体是
+                # `pawchive_db_valid`，这里只把同一个"非空"前提补齐，避免两套语义打架。
+                ready = int(authors_count) > 0 and int(authors_count) == int(fts_count)
+                self._fts_ready_cached = ready
+                return ready
+        except (sqlite3.DatabaseError, OSError):
+            self._fts_ready_cached = False
+            return False
 
     def ensure_fts(self, *, force: bool = False) -> None:
         self.ensure_schema()
@@ -312,8 +326,13 @@ class PawchiveAuthorsDb:
             clauses.append(f"authors.id IN ({placeholders})")
             params.extend(query.favorite_ids)
 
+        service = (query.service or "").strip()
+        if service:
+            clauses.append("authors.service = ?")
+            params.append(service)
+
         text = (query.text or "").strip()
-        if text and query.favorite_ids is None:
+        if text:
             like_pattern = f"%{text}%"
             fts_match = _sanitize_fts_query(text)
             text_clauses: list[str] = []
@@ -339,9 +358,19 @@ class PawchiveAuthorsDb:
             return "1=1", []
         return " AND ".join(clauses), params
 
+    def _has_readable_db(self) -> bool:
+        if not self.db_path.is_file():
+            return False
+        try:
+            return self.db_path.stat().st_size > 0
+        except OSError:
+            return False
+
     def count(self, query: AuthorQuery) -> int:
+        if not self._has_readable_db():
+            return 0
         where_sql, params = self._build_where(query)
-        with closing(self._connect()) as conn:
+        with closing(_readonly_connect(self.db_path)) as conn:
             row = conn.execute(
                 f"SELECT COUNT(*) FROM authors WHERE {where_sql}",
                 params,
@@ -349,7 +378,7 @@ class PawchiveAuthorsDb:
         return int(row[0])
 
     def fetch(self, query: AuthorQuery, *, offset: int, limit: int) -> list[PawchiveAuthor]:
-        if limit <= 0:
+        if limit <= 0 or not self._has_readable_db():
             return []
         safe_offset = max(0, int(offset))
         safe_limit = max(0, int(limit))
@@ -361,7 +390,7 @@ class PawchiveAuthorsDb:
             f"ORDER BY authors.{sort_column} {sort_direction}, authors.id ASC "
             f"LIMIT ? OFFSET ?"
         )
-        with closing(self._connect()) as conn:
+        with closing(_readonly_connect(self.db_path)) as conn:
             rows = conn.execute(sql, [*params, safe_limit, safe_offset]).fetchall()
         return [_author_from_row(row) for row in rows]
 
