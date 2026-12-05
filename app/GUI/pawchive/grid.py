@@ -15,13 +15,10 @@ from dataclasses import dataclass, field
 
 from PySide6 import QtCore
 from PySide6.QtCore import Qt, Signal, qtTrId
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox,
     QFrame,
     QHBoxLayout,
-    QLabel,
-    QListWidget,
     QListWidgetItem,
     QScrollArea,
     QSizePolicy,
@@ -30,20 +27,27 @@ from PySide6.QtWidgets import (
 )
 from qfluentwidgets import (
     Action,
-    BodyLabel,
+    CaptionLabel,
+    CheckBox,
     FluentIcon as FIF,
-    FlowLayout,
     IndeterminateProgressBar,
+    IndeterminateProgressRing,
+    InfoBadge,
     InfoBar,
     InfoBarIcon,
     InfoBarPosition,
-    PushButton,
+    ListWidget,
+    PillPushButton,
     RoundMenu,
+    ScrollArea,
     TransparentPushButton,
     TransparentToolButton,
+    getFont,
+    setCustomStyleSheet,
 )
 
 from ui.qfluent import MonkeyPatch as FluentMonkeyPatch
+from ui.qfluent.components.elided_card import ElidedBodyLabel
 
 from .post_adapter import CardKey, PawchiveCardItem, PawchivePostGroup
 from .preview_loader import PawchivePreviewLoader
@@ -142,22 +146,31 @@ class PawchiveGridState:
         return self.offset
 
 
-class PawchiveGroupCheck(QCheckBox):
-    """帖头三态勾。方形 indicator 天然区分层级（卡片是圆点）。
-
-    ``sync`` 期间 ``blockSignals``，所以 ``toggled`` 只可能是用户点击。
-    """
+class PawchiveGroupCheck(CheckBox):
+    """帖头三态勾。``sync`` 期间 ``blockSignals``，只有用户点击会发出信号。"""
 
     select_requested = Signal(object, bool)  # (set[CardKey], checked)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("PawchiveGroupCheck")
+        self.setText("")
         self.setTristate(True)
         self.setCheckState(Qt.Unchecked)
         self.setCursor(Qt.PointingHandCursor)
-        self.toggled.connect(self._on_toggled)
+        self.setFixedSize(22, 22)
+        self.stateChanged.connect(self._on_state_changed)
         self._selectable: set = set()
+
+    @staticmethod
+    def _next_state_from_current(current: Qt.CheckState) -> Qt.CheckState:
+        """未选或半选点一下变全选；全选点一下变未选。"""
+        if current == Qt.CheckState.Checked:
+            return Qt.CheckState.Unchecked
+        return Qt.CheckState.Checked
+
+    def nextCheckState(self):
+        self.setCheckState(self._next_state_from_current(self.checkState()))
 
     def sync(self, *, selectable: set, selected: set, downloaded: set, total: int):
         _ = downloaded, total
@@ -173,13 +186,13 @@ class PawchiveGroupCheck(QCheckBox):
         self.setCheckState(state)
         self.blockSignals(False)
 
-    def _on_toggled(self, checked: bool):
-        # Checked → 清空本组；Unchecked / Partial → 全选本组（勾/取消都跳过已下与无 URL）。
-        self.select_requested.emit(set(self._selectable), bool(checked))
+    def _on_state_changed(self, state: int):
+        checked = Qt.CheckState(state) == Qt.CheckState.Checked
+        self.select_requested.emit(set(self._selectable), checked)
 
 
-class PawchivePostGroupBox(QWidget):
-    """一个帖分组：帖头横跨整行 + 内层 FlowLayout。"""
+class PawchivePostGroupBox(QFrame):
+    """一个帖分组：帖头横跨整行 + 内层瀑布流布局。"""
 
     expand_toggled = Signal(str, bool)  # (post_id, expanded)
     select_requested = Signal(object, bool)  # (set[CardKey], checked)
@@ -219,13 +232,16 @@ class PawchivePostGroupBox(QWidget):
         self._asset_items = [
             item for item in group.items if not item.has_renderable_preview_asset
         ]
-        self.setObjectName("PawchivePostGroup")
+        self.asset_item_map: dict = {}
+        self.setObjectName("PawchivePostGroupBox")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         # 帖头文字可能很长：不让它把组框顶宽（顶宽会把卡片挤出右边缘）。
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(2)
+        outer.setContentsMargins(10, 8, 10, 10)
+        outer.setSpacing(6)
 
         self.header = self._build_header()
         outer.addWidget(self.header)
@@ -268,11 +284,16 @@ class PawchivePostGroupBox(QWidget):
         self.group_check.select_requested.connect(self._on_group_check)
         row.addWidget(self.group_check)
 
-        self.title_label = BodyLabel(header)
+        self.title_label = ElidedBodyLabel(header)
         self.title_label.setObjectName("PawchiveGroupTitle")
-        self.title_label.setText(self.group.title or self.group.post_id)
+        title_font = self.title_label.font()
+        title_font.setWeight(QFont.Weight.DemiBold)
+        self.title_label.setFont(title_font)
+        full_title = self.group.title or self.group.post_id
+        self.title_label.setText(full_title)
+        self.title_label.setToolTip(full_title)
         # 标题不得 setFixedWidth / Preferred 顶宽：顶宽会成为 scroll_content 的
-        # minimumSizeHint，把内容撑到视口之外 → QScrollArea 永远留横向滚动条。
+        # minimumSizeHint，把内容撑到视口之外。
         self.title_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.title_label.setMinimumWidth(0)
         row.addWidget(self.title_label, 1)
@@ -283,9 +304,8 @@ class PawchivePostGroupBox(QWidget):
             meta_text = _tr_or("pawchive.grid.post_meta", "{published} · {count}").format(
                 published=self.group.published or "-", count=self.group.count
             )
-        self.meta_label = QLabel(header)
+        self.meta_label = CaptionLabel(meta_text, header)
         self.meta_label.setObjectName("PawchiveGroupMeta")
-        self.meta_label.setText(meta_text)
         row.addWidget(self.meta_label)
 
         self.detail_btn = TransparentToolButton(FIF.DOCUMENT, header)
@@ -300,8 +320,10 @@ class PawchivePostGroupBox(QWidget):
         self.download_btn.clicked.connect(self._on_download_clicked)
         row.addWidget(self.download_btn)
 
-        self.expand_btn = PushButton(header)
+        self.expand_btn = PillPushButton(header)
         self.expand_btn.setObjectName("PawchiveGroupExpand")
+        self.expand_btn.setCheckable(False)
+        self.expand_btn.setFixedHeight(26)
         hidden_preview = self._hidden_preview_count()
         self.expand_btn.setVisible(hidden_preview > 0)
         if hidden_preview > 0:
@@ -313,38 +335,46 @@ class PawchivePostGroupBox(QWidget):
         self.expand_btn.clicked.connect(self._on_expand_clicked)
         row.addWidget(self.expand_btn)
 
-        # 「已下 N/M」只归已下载计数（06 §2.4.1），**不喂选中数**（现盘缺陷 A-9）。
-        self.count_label = QLabel(header)
+        # 「已下 N/M」只归已下载计数，不喂选中数。
+        self.count_label = InfoBadge.custom(
+            "", QColor("#52525b"), QColor("#3f3f46"), parent=header
+        )
         self.count_label.setObjectName("PawchiveGroupCount")
+        setCustomStyleSheet(
+            self.count_label,
+            "InfoBadge#PawchiveGroupCount { color: #ffffff; font-weight: 600; }",
+            "InfoBadge#PawchiveGroupCount { color: #fafafa; font-weight: 600; }",
+        )
         self.count_label.setVisible(False)
         row.addWidget(self.count_label)
         return header
 
     # ---- 不可预览资产列表 ----
-    def _build_asset_list(self, parent) -> QListWidget:
-        """右侧多选列表：压缩包/无可渲染预览的下载资产，不进瀑布流、不进 viewer。
-
-        2026-11-17 用户现场裁定：**不要自带背景/描边**——组内已有卡片这张"卡"，
-        再套一层灰底圆角就是"第二张卡"，割裂感来源。列表做成透明附注列，
-        宽 176、按内容定高，hover 只用中性色。
-        """
-        widget = QListWidget(parent)
+    def _build_asset_list(self, parent) -> ListWidget:
+        """右侧多选列表：压缩包/无可渲染预览的下载资产，不进瀑布流、不进 viewer。"""
+        widget = ListWidget(parent)
         widget.setObjectName("PawchiveAssetList")
         widget.setFrameShape(QFrame.Shape.NoFrame)
-        widget.setFixedWidth(176)
+        widget.setFixedWidth(196)
         widget.setMinimumHeight(0)
-        row_height = 26
-        widget.setFixedHeight(min(260, 4 + row_height * max(1, len(self._asset_items))))
+        row_height = 38
+        widget.setFixedHeight(min(260, 8 + row_height * max(1, len(self._asset_items))))
         widget.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        widget.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        widget.setSelectionMode(ListWidget.SelectionMode.NoSelection)
         widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        widget.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        widget.setVerticalScrollMode(ListWidget.ScrollMode.ScrollPerPixel)
+        widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         widget.setToolTip(
             _tr_or("pawchive.post.non_previewable", "Non-previewable assets")
         )
+        metrics = QFontMetrics(getFont(13))
+        text_width = 122
         for item in self._asset_items:
-            row = QListWidgetItem(self._asset_label(item))
+            full_label = self._asset_label(item)
+            shown = metrics.elidedText(full_label, Qt.TextElideMode.ElideMiddle, text_width)
+            row = QListWidgetItem(shown)
             row.setData(Qt.ItemDataRole.UserRole, item.key)
+            row.setData(Qt.ItemDataRole.UserRole + 1, full_label)
             row.setToolTip(item.name or item.attachment_path)
             flags = Qt.ItemFlag.ItemIsEnabled
             if item.is_downloadable and item.key not in self._downloaded_keys:
@@ -352,6 +382,7 @@ class PawchivePostGroupBox(QWidget):
             row.setFlags(flags)
             row.setCheckState(Qt.CheckState.Unchecked)
             widget.addItem(row)
+            self.asset_item_map[item.key] = row
         widget.itemChanged.connect(self._on_asset_item_changed)
         return widget
 
@@ -421,6 +452,7 @@ class PawchivePostGroupBox(QWidget):
         if card is None:
             return
         self.flow_layout.removeWidget(card)
+        card.hide()
         card.setParent(None)
         card.deleteLater()
 
@@ -529,6 +561,7 @@ class PawchivePostGroupBox(QWidget):
                 done=hits, total=total
             )
         )
+        self.count_label.adjustSize()
         self.count_label.setVisible(True)
 
     def set_highlight(self, highlighted: bool):
@@ -546,10 +579,12 @@ class PawchivePostGroupBox(QWidget):
 
     # ---- 布局 ----
     def _refresh_inner_layout(self, width: t.Optional[int] = None):
-        """只对内层 FlowLayout 调 setGeometry —— M5 判据只看这一层。"""
+        """只对内层流式布局调 setGeometry —— 宽度按组框内边距扣除。"""
         if width is None:
             width = self._content_width()
-        width = max(1, int(width) - self._asset_list_width())
+        margins = self.layout().contentsMargins() if self.layout() is not None else QtCore.QMargins()
+        inner_width = int(width) - margins.left() - margins.right()
+        width = max(1, inner_width - self._asset_list_width())
         height = max(1, self.flow_layout.heightForWidth(width))
         self.flow_host.setMinimumWidth(0)
         self.flow_host.setFixedHeight(height)
@@ -671,8 +706,10 @@ class PawchiveGridWidget(QFrame):
         self.empty_retry_btn = None
         self.error_retry_btn = None
 
-        self.scroll_area = QScrollArea(self)
+        self.scroll_area = ScrollArea(self)
         self.scroll_area.setObjectName("PawchiveGridScrollArea")
+        self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll_area.enableTransparentBackground()
         self.scroll_area.setWidgetResizable(True)
         self.scroll_content = QWidget()
         self.scroll_content.setObjectName("PawchiveGridContent")
@@ -681,8 +718,27 @@ class PawchiveGridWidget(QFrame):
         self.outer_layout.setSpacing(10)
         self.outer_layout.addStretch(1)
         self.scroll_area.setWidget(self.scroll_content)
+        self.scroll_area.viewport().setAutoFillBackground(False)
         self.scroll_area.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
         layout.addWidget(self.scroll_area, 1)
+
+        self.loading_overlay = QWidget(self.scroll_area.viewport())
+        self.loading_overlay.setObjectName("PawchiveGridLoadingOverlay")
+        self.loading_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        overlay_layout = QVBoxLayout(self.loading_overlay)
+        overlay_layout.setContentsMargins(0, 0, 0, 0)
+        overlay_layout.setSpacing(10)
+        overlay_layout.addStretch(1)
+        self.loading_ring = IndeterminateProgressRing(self.loading_overlay, start=False)
+        self.loading_ring.setFixedSize(40, 40)
+        self.loading_ring.setStrokeWidth(4)
+        self.loading_label = CaptionLabel(
+            qtTrId("pawchive.grid.count_loading"), self.loading_overlay
+        )
+        overlay_layout.addWidget(self.loading_ring, 0, Qt.AlignmentFlag.AlignHCenter)
+        overlay_layout.addWidget(self.loading_label, 0, Qt.AlignmentFlag.AlignHCenter)
+        overlay_layout.addStretch(1)
+        self.loading_overlay.hide()
 
     # ---- 空 / 错误态（InfoBar，不用 label） ----
     def _clear_info(self) -> None:
@@ -733,7 +789,8 @@ class PawchiveGridWidget(QFrame):
         self._info_bar = bar
 
     def show_empty(self, text: str, *, retryable: bool = False):
-        self.state.loading = False
+        self.set_loading(False)
+        self.state.error = False
         self._show_info(InfoBarIcon.INFORMATION, text, retryable=retryable)
 
     def show_empty_author(self):
@@ -751,24 +808,39 @@ class PawchiveGridWidget(QFrame):
         self.info_host.setVisible(False)
 
     def show_error(self, message: str):
+        self.set_loading(False)
         self.state.error = True
-        self.state.loading = False
         self._show_info(InfoBarIcon.ERROR, message, retryable=True, error=True)
 
     def hide_error(self):
         self.state.error = False
         self.info_host.setVisible(False)
 
+    def _sync_loading_overlay(self) -> None:
+        show_center = bool(self.state.loading) and len(self.group_boxes) == 0
+        if show_center:
+            self.loading_overlay.setGeometry(self.scroll_area.viewport().rect())
+            self.loading_overlay.show()
+            self.loading_overlay.raise_()
+            if self.loading_ring.aniGroup.state() != QtCore.QAbstractAnimation.State.Running:
+                self.loading_ring.start()
+        else:
+            self.loading_ring.stop()
+            self.loading_overlay.hide()
+
     def set_loading(self, loading: bool):
         self.state.loading = bool(loading)
         self.loading_bar.setVisible(bool(loading))
         if loading:
+            self._clear_info()
             self.info_host.setVisible(False)
+            self.state.error = False
             if not self.loading_bar.isStarted():
                 self.loading_bar.start()
         else:
             self.loading_bar.stop()
             self.loading_bar.hide()
+        self._sync_loading_overlay()
 
     def set_preview_active(self, active: bool) -> None:
         """只让当前可见 tab 拉缩略图；挂起时停止派发但保留队列。"""
@@ -815,6 +887,7 @@ class PawchiveGridWidget(QFrame):
         # 现盘 `post_count += len(groups)` 把零附件帖也算进去 → 改 `+= inserted`。
         self.state.post_count += inserted
         self._sync_group_checks()
+        self._sync_loading_overlay()
         self._refresh_grid_layout()
         if new_keys:
             # 触发点 ①：首屏可见（构造期视口高度未定，showEvent 会再补一次）。
@@ -822,7 +895,13 @@ class PawchiveGridWidget(QFrame):
         return inserted
 
     def reset(self):
+        for card in self.card_widgets.values():
+            card.hide()
+            card.setParent(None)
+            card.deleteLater()
+        self.card_widgets.clear()
         for box in self.group_boxes.values():
+            box.hide()
             box.setParent(None)
             box.deleteLater()
         self.group_boxes.clear()
@@ -831,15 +910,16 @@ class PawchiveGridWidget(QFrame):
         self._key_published.clear()
         self._downloaded_keys.clear()
         self._urls.clear()
-        for card in self.card_widgets.values():
-            card.setParent(None)
-            card.deleteLater()
-        self.card_widgets.clear()
         self.state.reset()
         self.preview_loader.reset()
         if hasattr(self, "selection_controller"):
             self.selection_controller.clear()
+        self._sync_loading_overlay()
         self._refresh_grid_layout()
+
+    def clear_groups(self):
+        """兼容入口：清空已加载分组并重置网格状态。"""
+        self.reset()
 
     def _build_group_box(self, group: PawchivePostGroup) -> PawchivePostGroupBox:
         box = PawchivePostGroupBox(
@@ -1097,6 +1177,38 @@ class PawchiveGridWidget(QFrame):
     def selected_keys(self) -> set:
         return self.selection_controller.selected_keys()
 
+    def selected_card_keys(self) -> set:
+        """返回当前选中的全部 ``CardKey`` 集合。"""
+        return self.selected_keys()
+
+    @property
+    def card_map(self) -> dict:
+        """已渲染卡片映射 ``CardKey -> PawchiveCardWidget``。"""
+        return self.card_widgets
+
+    @property
+    def asset_item_map(self) -> dict:
+        """不可预览附件条目映射 ``CardKey -> QListWidgetItem``。"""
+        items: dict = {}
+        for box in self.group_boxes.values():
+            items.update(box.asset_item_map)
+        return items
+
+    def apply_zoom(self, zoom_index: int):
+        """按缩放档位更新网格内全部卡片与分组度量并触发可见区刷新。"""
+        from .style import PAWCHIVE_CARD_METRICS, clamp_pawchive_zoom_index
+
+        index = clamp_pawchive_zoom_index(zoom_index)
+        metrics = PAWCHIVE_CARD_METRICS[index]
+        self.card_metrics = metrics
+        for box in self.group_boxes.values():
+            box._card_metrics = metrics
+        for card in self.card_widgets.values():
+            card.apply_metrics(metrics, refresh_preview=False)
+        self._refresh_grid_layout()
+        self.preview_loader.set_edge(metrics.preview_edge)
+        self._request_visible_previews()
+
     def all_selectable_keys(self) -> set:
         """全量可选键（含折叠未渲染）。公开名，selection 不得读 `_selectable_keys`。"""
         return set(self._selectable_keys)
@@ -1216,6 +1328,16 @@ class PawchiveGridWidget(QFrame):
         if card is not None and hasattr(card, "set_failed_download"):
             card.set_failed_download(True, error_message)
 
+    def set_active_downloads(self, keys: t.Iterable[CardKey]):
+        """批量标记在途下载卡片的不定式进度环。"""
+        for key in keys or ():
+            self.set_card_progress(key, None)
+
+    def set_failed_downloads(self, keys: t.Iterable[CardKey]):
+        """批量标记下载失败卡片状态。"""
+        for key in keys or ():
+            self.set_card_failed(key)
+
     def active_ring_keys(self) -> list:
         """自查用：当前常驻进度环的键（06 附清单第 1 项：活动环 ≤ 在途数）。"""
         return [
@@ -1284,33 +1406,42 @@ class PawchiveGridWidget(QFrame):
 
     # ---- 布局 ----
     def _refresh_grid_layout(self):
-        """只刷新内层 FlowLayout；外层交给 QVBoxLayout 自己排（M5 判据口径）。"""
-        content_width = max(1, self.scroll_area.viewport().width())
+        """只刷新内层流式布局；外层交给 QVBoxLayout 自己排。"""
+        content_width = max(1, self.scroll_area.viewport().width() - 4)
         for box in self.group_boxes.values():
             box._refresh_inner_layout(content_width)
         self.scroll_content.updateGeometry()
+        if self.loading_overlay.isVisible():
+            self.loading_overlay.setGeometry(self.scroll_area.viewport().rect())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._refresh_grid_layout()
+        if self.loading_overlay.isVisible():
+            self.loading_overlay.setGeometry(self.scroll_area.viewport().rect())
 
     def showEvent(self, event):
         super().showEvent(event)
         self._refresh_grid_layout()
+        if self.loading_overlay.isVisible():
+            self.loading_overlay.setGeometry(self.scroll_area.viewport().rect())
         # 触发点 ①（补）：构造期视口高度尚未确定，append 时可见集可能为空。
         visible = self.visible_card_keys()
         if visible:
             self.preview_loader.request(visible, visible=visible)
 
     def apply_theme(self):
-        """组头 + 三态条。卡片与拖选框由 `PawchiveGridTab.apply_theme` 一并刷。
-
-        QSS 按 objectName 选择，设置在网格自身即对全部子孙生效（组头/标签都在
-        scroll_content 之下），不需要逐控件 setStyleSheet。
-        """
+        """组头 + 三态条。卡片与拖选框由 `PawchiveGridTab.apply_theme` 一并刷。"""
         from .style import build_grid_stylesheet
 
-        self.setStyleSheet(build_grid_stylesheet(self._palette()))
+        palette = self._palette()
+        self.setStyleSheet(build_grid_stylesheet(palette))
+        for box in self.group_boxes.values():
+            box.group_check.update()
+            box.expand_btn.update()
+            box.count_label.update()
+            if box.asset_list is not None:
+                box.asset_list.viewport().update()
         self.update()
 
     @staticmethod
@@ -1321,6 +1452,11 @@ class PawchiveGridWidget(QFrame):
 
     def shutdown(self):
         self._scroll_debounce.stop()
+        timer = getattr(self, "_reflow_timer", None)
+        if timer is not None:
+            timer.stop()
+        self.loading_bar.stop()
+        self.loading_ring.stop()
         self.preview_loader.shutdown()
 
 

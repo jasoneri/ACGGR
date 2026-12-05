@@ -1,27 +1,59 @@
+import html as _html
 import pathlib as p
-import re
 import typing as t
 from datetime import datetime
 
 from PySide6 import QtWidgets
 from PySide6.QtWidgets import (
-    QFrame, QGraphicsBlurEffect, QHBoxLayout, QLabel, QSpacerItem, QSizePolicy, QWidget,
+    QAbstractItemView,
+    QButtonGroup,
+    QFrame,
+    QGraphicsBlurEffect,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QSizePolicy,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
 )
 from PySide6.QtCore import (
-    Qt, QUrl, Signal, QObject, QRect, QAbstractTableModel, QModelIndex, QRunnable,
+    Qt, QEvent, QSize, QUrl, Signal, QObject, QRect, QRectF, QAbstractTableModel, QModelIndex, QRunnable,
     QPropertyAnimation, QEasingCurve, QThreadPool, QTimer, qtTrId,
 )
 from ui.core.timer import safe_single_shot
-from PySide6.QtGui import QGuiApplication, QDesktopServices, QPixmap, QColor
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPainterPath, QPixmap
 from qfluentwidgets import (
-    LineEdit, PrimaryPushButton,
-    VBoxLayout, FluentIcon as FIF,
-    TransparentPushButton, TransparentToolButton, HyperlinkButton, PushButton, PrimaryToolButton, TransparentTogglePushButton,
-    TableView, FlyoutViewBase, FlyoutAnimationType, TextEdit, ImageLabel,
-    Flyout, CommandBarView, Action, InfoBar, InfoBarPosition, BodyLabel,
-    IndeterminateProgressBar, ToolButton,
+    Action,
+    BodyLabel,
+    CaptionLabel,
+    ComboBox,
+    FluentIcon as FIF,
+    FlyoutAnimationType,
+    FlyoutViewBase,
+    HyperlinkButton,
+    IndeterminateProgressBar,
+    InfoBar,
+    InfoBarPosition,
+    PillPushButton,
+    PrimaryPushButton,
+    PrimaryToolButton,
+    RoundMenu,
+    SearchLineEdit,
+    SingleDirectionScrollArea,
+    StrongBodyLabel,
+    SubtitleLabel,
+    TabCloseButtonDisplayMode,
+    TableItemDelegate,
+    TableView,
+    TextEdit,
+    ToggleToolButton,
+    ToolButton,
+    TransparentToggleToolButton,
+    TransparentToolButton,
+    getFont,
+    isDarkTheme,
 )
-from qframelesswindow import FramelessWindow
 
 from core.variables import ACGG_DOC
 from deploy import curr_os
@@ -30,8 +62,12 @@ from core.config.qc import pawchive_cfg
 from core.website.pawchive.db import AuthorQuery, PawchiveAuthor, PawchiveAuthorsDb
 from core.website.pawchive import *
 from ui.core.theme import theme_mgr
-from ui.qfluent.components import CustomFlyout, CustomInfoBar
-from ui.async_task import AsyncTaskManager, TaskConfig, TaskError, TaskInfoBarCenter
+from ui.qfluent import MonkeyPatch as FluentMonkeyPatch
+from core.core import sanitize_for_path
+from ui.qfluent.components import BusyRingHost, CountBadge, CustomFlyout, CustomInfoBar
+from ui.qfluent.components.accent_tabs import AccentTabBar, TAB_STRIP_QSS_PATH, current_tab_theme_name
+from ui.core.theme.qss_template import read_templated_qss_tokens
+from ui.async_task import AsyncTaskManager, TaskConfig
 from app.GUI.pawchive.avatar import AvatarCache, close_client, fetch_avatar_bytes, is_jpeg, to_avatar_jpeg
 from app.GUI.pawchive.env_probe import (
     EnvProber,
@@ -41,8 +77,8 @@ from app.GUI.pawchive.env_probe import (
     probe_aria2,
     probe_redis,
 )
-from app.GUI.pawchive.tabs import PawchivePageNav, PawchiveTabsBar
-from app.GUI.pawchive.style import build_bottom_bar_stylesheet
+from app.GUI.pawchive.tabs import PawchivePageNav, PawchiveTabsBar, _tr_or
+from app.GUI.pawchive import style as pawchive_style
 from core.website.pawchive import DEFAULT_PAWCHIVE_SAVE_PATH, authors_db_path
 from core.website.pawchive.db import (
     DB_REASON_EMPTY,
@@ -51,18 +87,21 @@ from core.website.pawchive.db import (
     pawchive_db_valid,
 )
 
-#: 环境提示/遮罩用到的 i18n 键字面量清单——`_tr` 走变量调用，AST 扫描看不见，
-#: 必须在这里声明，否则 `build.py --sync` 会把它们当无引用键删掉。
+#: 环境提示/遮罩用到的 i18n 键字面量清单。
 _PAWCHIVE_SORT_COLUMNS = ("name", "service", "updated", "favorited")
-#: 作品覆盖层与贴底操作条之间留 8px，避免网格最后一行贴着底栏上沿。
-_WORKS_BOTTOM_GAP = 8
-#: 环境提示条贴在底栏上沿之上的间隙 / 左边距 / 多条堆叠间距（px）。
-#: 用 InfoBarPosition.NONE 自行定位：BOTTOM_LEFT manager 的 slide 动画会把
-#: 提示条拉回父窗口底边、压住底栏按钮（见 _place_env_notices）。
-_ENV_NOTICE_BOTTOM_GAP = 8
-_ENV_NOTICE_MARGIN = 24
-_ENV_NOTICE_SPACING = 16
-#: 列表请求失败自动重试：用户实测点到第 3~4 次才成功，说明链路抖动是常态。
+_PAWCHIVE_SERVICES = (
+    ("All", ""),
+    ("Fanbox", "fanbox"),
+    ("Patreon", "patreon"),
+    ("Fantia", "fantia"),
+    ("Gumroad", "gumroad"),
+    ("SubscribeStar", "subscribestar"),
+    ("DLsite", "dlsite"),
+    ("Boosty", "boosty"),
+    ("Afdian", "afdian"),
+)
+_ENV_NOTICE_MARGIN = 16
+_ENV_NOTICE_SPACING = 12
 _PAWCHIVE_PAGE_RETRY_LIMIT = 5
 _PAWCHIVE_PAGE_RETRY_BASE_MS = 700
 #: 环境提示/遮罩用到的 i18n 键字面量清单（见上）。
@@ -84,12 +123,19 @@ _PAWCHIVE_ENV_I18N_KEYS = (
 )
 _PAWCHIVE_WINDOW_SIZE = 384
 _PAWCHIVE_FTS_TASK_ID = "pawchive_authors_fts_ensure"
+_PAWCHIVE_DB_BG_REFRESH_TASK_ID = "pawchive_db_bg_refresh"
+# 作者库静默刷新阈值：本地 pawchive.db mtime 超过 7 天才在后台拉一次新库。
+_PAWCHIVE_DB_REFRESH_HOURS = 168
 # 遮罩消散：与 jsoneri 检查层同一套扫描算法（宽 0 → 满宽，OutCubic）。
 GATE_REVEAL_MS = 500
 
 
-def _download_authors_db_task():
-    """AsyncTask 线程体：拉取预构建作者库并落盘（返回 ReleaseAssetResult）。"""
+def _download_authors_db_task(force_refresh: bool = False):
+    """AsyncTask 线程体：拉取预构建作者库并落盘（返回 ReleaseAssetResult）。
+
+    ``force_refresh=True`` 跳过缓存 TTL 直接重下（7 天静默刷新用）；下载件通过
+    ``pawchive_db_valid`` 才会替换本地库，坏响应绝不覆盖可用库。
+    """
     import asyncio
 
     from core.website.preprocess_script import ScriptEntryReleaseAsset, _ensure_data_client
@@ -97,7 +143,7 @@ def _download_authors_db_task():
     async def _run():
         client = _ensure_data_client()
         try:
-            return await ScriptEntryReleaseAsset(client).ensure()
+            return await ScriptEntryReleaseAsset(client).ensure(force_refresh=force_refresh)
         finally:
             await client.aclose()
 
@@ -126,29 +172,38 @@ class PawchiveGateLayer(QFrame):
         blur.setBlurRadius(14)
         self._blur_source.setGraphicsEffect(blur)
 
-        layout = VBoxLayout(self)
+        layout = QVBoxLayout(self)
         layout.setContentsMargins(30, 28, 30, 28)
         layout.setSpacing(12)
         layout.addStretch(1)
 
-        self.dlBtn = PrimaryPushButton(FIF.DOWNLOAD, qtTrId("pawchive.author_db.download"), self)
+        self.card = QFrame(self)
+        self.card.setObjectName("PawchiveGateCard")
+        self.card.setMinimumWidth(340)
+        self.card.setMaximumWidth(500)
+        card_layout = QVBoxLayout(self.card)
+        card_layout.setContentsMargins(24, 20, 24, 20)
+        card_layout.setSpacing(12)
+
+        self.dlBtn = PrimaryPushButton(FIF.DOWNLOAD, qtTrId("pawchive.author_db.download"), self.card)
         self.dlBtn.setFixedHeight(36)
         self.dlBtn.clicked.connect(self.download_requested)
         self.dlBtn.hide()
-        layout.addWidget(self.dlBtn, 0, Qt.AlignmentFlag.AlignHCenter)
+        card_layout.addWidget(self.dlBtn, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        self.progressBar = IndeterminateProgressBar(self, start=False)
+        self.progressBar = IndeterminateProgressBar(self.card, start=False)
         self.progressBar.setFixedHeight(6)
         self.progressBar.hide()
-        layout.addWidget(self.progressBar)
+        card_layout.addWidget(self.progressBar)
 
-        self.infoBar = BodyLabel("", self)
+        self.infoBar = BodyLabel("", self.card)
         self.infoBar.setObjectName("PawchiveGateInfo")
         self.infoBar.setWordWrap(True)
         self.infoBar.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.infoBar.hide()
-        layout.addWidget(self.infoBar)
+        card_layout.addWidget(self.infoBar)
 
+        layout.addWidget(self.card, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch(1)
 
         self._reveal = QPropertyAnimation(self, b"geometry", self)
@@ -211,36 +266,49 @@ class PawchiveGateLayer(QFrame):
 
 
 class FilterView(FlyoutViewBase):
-    closed = Signal()  # 添加closed信号
-    
+    """Filter rules flyout editor."""
+
+    closed = Signal()
+
     def __init__(self, parent=None):
         super(FilterView, self).__init__(parent)
         self.interface = parent
-        self.width = int(parent.width() * 0.6)
+        self.width = max(360, int(parent.width() * 0.52))
         self.setupUi()
 
     def setupUi(self):
-        self.layout = VBoxLayout(self)
-        
-        first_row = QtWidgets.QHBoxLayout()
-        self.textEdit = TextEdit(self)
-        self.textEdit.setPlaceholderText(qtTrId("pawchive.filter.rules_hint"))
-        self.textEdit.setPlainText(pawchive_cfg.filterText.value)
-        first_row.addWidget(self.textEdit)
-        
-        second_row = QtWidgets.QHBoxLayout()
-        self.linkBtn = HyperlinkButton(FIF.LINK, f"{ACGG_DOC}/script/pawchive.html#%F0%9F%9A%80-%E5%BF%AB%E9%80%9F%E5%BC%80%E5%A7%8B", qtTrId("pawchive.filter.view_example"), self)
-        spacerItem = QSpacerItem(10, 10, QSizePolicy.Expanding, QSizePolicy.Minimum)
-        self.svBtn = PrimaryToolButton(FIF.SAVE, self)
-        self.svBtn.clicked.connect(self.save)
+        self.layout = QVBoxLayout(self)
+        self.layout.setContentsMargins(16, 14, 16, 14)
+        self.layout.setSpacing(10)
+
+        header_row = QHBoxLayout()
+        title_label = StrongBodyLabel(qtTrId("pawchive.filter.title"), self)
         self.closeBtn = TransparentToolButton(FIF.CLOSE, self)
         self.closeBtn.clicked.connect(self.closed)
-        second_row.addWidget(self.linkBtn)
-        second_row.addItem(spacerItem)
-        second_row.addWidget(self.svBtn)
-        second_row.addWidget(self.closeBtn)
+        header_row.addWidget(title_label)
+        header_row.addStretch(1)
+        header_row.addWidget(self.closeBtn)
 
-        self.layout.addLayout(first_row)
+        self.textEdit = TextEdit(self)
+        self.textEdit.setMinimumHeight(140)
+        self.textEdit.setPlaceholderText(qtTrId("pawchive.filter.rules_hint"))
+        self.textEdit.setPlainText(pawchive_cfg.filterText.value)
+
+        second_row = QHBoxLayout()
+        self.linkBtn = HyperlinkButton(
+            FIF.LINK,
+            f"{ACGG_DOC}/script/pawchive.html#%F0%9F%9A%80-%E5%BF%AB%E9%80%9F%E5%BC%80%E5%A7%8B",
+            qtTrId("pawchive.filter.view_example"),
+            self,
+        )
+        self.svBtn = PrimaryPushButton(FIF.SAVE, "OK", self)
+        self.svBtn.clicked.connect(self.save)
+        second_row.addWidget(self.linkBtn)
+        second_row.addStretch(1)
+        second_row.addWidget(self.svBtn)
+
+        self.layout.addLayout(header_row)
+        self.layout.addWidget(self.textEdit)
         self.layout.addLayout(second_row)
         self.setFixedWidth(self.width)
         self.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Preferred)
@@ -248,7 +316,9 @@ class FilterView(FlyoutViewBase):
     def save(self):
         pawchive_cfg.filterText.value = self.textEdit.toPlainText()
         pawchive_cfg.save()
-        self.closeBtn.click()
+        if hasattr(self.interface, "_update_filter_badge"):
+            self.interface._update_filter_badge()
+        self.closed.emit()
 
 
 class _TableQueryTask(QRunnable):
@@ -288,6 +358,7 @@ class VirtualPawchiveTableModel(QAbstractTableModel):
 
     #: 内部：worker → 主线程（跨线程自动排队）。
     _query_done = Signal(int, str, object)
+    row_count_changed = Signal(int)
 
     def __init__(self, authors_db: PawchiveAuthorsDb):
         super().__init__()
@@ -372,6 +443,7 @@ class VirtualPawchiveTableModel(QAbstractTableModel):
             return
         self._query = AuthorQuery(
             text=self._query.text,
+            service=self._query.service,
             favorite_ids=self._query.favorite_ids,
             sort_column=sort_column,
             sort_desc=sort_desc,
@@ -379,18 +451,33 @@ class VirtualPawchiveTableModel(QAbstractTableModel):
         self._reload_count(reset_window=True)
 
     def apply_filter(self, filter_text: str):
-        if self.favorites_only_mode:
-            return
         text = (filter_text or "").strip()
         if text == self._query.text:
             return
         self._query = AuthorQuery(
             text=text,
-            favorite_ids=None,
+            service=self._query.service,
+            favorite_ids=self._query.favorite_ids,
             sort_column=self._query.sort_column,
             sort_desc=self._query.sort_desc,
         )
         self._reload_count(reset_window=True)
+
+    def apply_service(self, service: str):
+        cleaned = (service or "").strip().lower()
+        if cleaned == self._query.service:
+            return
+        self._query = AuthorQuery(
+            text=self._query.text,
+            service=cleaned,
+            favorite_ids=self._query.favorite_ids,
+            sort_column=self._query.sort_column,
+            sort_desc=self._query.sort_desc,
+        )
+        self._reload_count(reset_window=True)
+
+    def current_query(self) -> AuthorQuery:
+        return self._query
 
     def get_author_at_row(self, row: int) -> PawchiveAuthor | None:
         """同步取作者（右键/双击/头像同步用）。
@@ -416,7 +503,8 @@ class VirtualPawchiveTableModel(QAbstractTableModel):
         favorite_tuple = tuple(str(item) for item in favorite_ids)
         self.favorites_only_mode = True
         self._query = AuthorQuery(
-            text="",
+            text=self._query.text,
+            service=self._query.service,
             favorite_ids=favorite_tuple,
             sort_column=self._query.sort_column,
             sort_desc=self._query.sort_desc,
@@ -426,7 +514,8 @@ class VirtualPawchiveTableModel(QAbstractTableModel):
     def show_all_authors(self):
         self.favorites_only_mode = False
         self._query = AuthorQuery(
-            text="",
+            text=self._query.text,
+            service=self._query.service,
             favorite_ids=None,
             sort_column=self._query.sort_column,
             sort_desc=self._query.sort_desc,
@@ -497,6 +586,7 @@ class VirtualPawchiveTableModel(QAbstractTableModel):
             self._window_authors = []
             self._window_pending = None
             self.endResetModel()
+            self.row_count_changed.emit(count)
             return
         self._window_pending = None
         payload = result or ()
@@ -507,122 +597,239 @@ class VirtualPawchiveTableModel(QAbstractTableModel):
             return
         self._window_offset = offset
         self._window_authors = authors
-        # 只刷这一窗：整表 dataChanged 会让视图对 11 万行做无效重绘。
+        last_col = self.columnCount() - 1
         top = self.index(offset, 0)
-        bottom = self.index(min(self._row_count - 1, offset + len(authors) - 1), 3)
+        bottom = self.index(min(self._row_count - 1, offset + len(authors) - 1), last_col)
         if top.isValid() and bottom.isValid():
             self.dataChanged.emit(top, bottom)
 
 
-class PawchiveTableView(FramelessWindow):
-    """Pawchive作者表格视图"""
+class _ServiceChipGroup(QWidget):
+    """Horizontal exclusive platform filter pill bar."""
+
+    service_changed = Signal(str)
+
+    def __init__(self, services: tuple[tuple[str, str], ...], parent=None):
+        super().__init__(parent)
+        self._buttons: dict[str, PillPushButton] = {}
+        self.group = QButtonGroup(self)
+        self.group.setExclusive(True)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 2, 0, 2)
+        lay.setSpacing(6)
+        for label, service_value in services:
+            btn = PillPushButton(label, self)
+            btn.setCheckable(True)
+            btn.setFixedHeight(28)
+            btn.clicked.connect(lambda _c=False, svc=service_value: self.service_changed.emit(svc))
+            self.group.addButton(btn)
+            lay.addWidget(btn)
+            self._buttons[service_value] = btn
+        if "" in self._buttons:
+            self._buttons[""].setChecked(True)
+        self.adjustSize()
+
+    @property
+    def current(self) -> str:
+        for svc, btn in self._buttons.items():
+            if btn.isChecked():
+                return svc
+        return ""
+
+    def current_label(self) -> str:
+        for btn in self._buttons.values():
+            if btn.isChecked():
+                return btn.text()
+        return "All"
+
+
+class _PawchiveAvatarDelegate(TableItemDelegate):
+    """Paint circular creator avatars directly inside table cells without index widgets."""
+
+    def __init__(self, table: TableView, owner: "PawchiveTableView"):
+        super().__init__(table)
+        self._owner = owner
+
+    def paint(self, painter: QPainter, option, index: QModelIndex):
+        super().paint(painter, option, index)
+        if not self._owner.virtual_model.favorites_only_mode or index.column() != 0:
+            return
+        author = self._owner.virtual_model.get_author_at_row(index.row())
+        if author is None:
+            return
+        size = self._owner._avatar_size
+        cell = option.rect.adjusted(6, 0, 0, 0)
+        x = cell.x() + (cell.width() - size) / 2.0
+        y = cell.y() + (cell.height() - size) / 2.0
+        circle = QRectF(x, y, float(size), float(size))
+        pixmap = self._owner.resolve_avatar_pixmap(author)
+
+        painter.save()
+        painter.setRenderHints(
+            QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
+        )
+        if pixmap is not None and not pixmap.isNull():
+            path = QPainterPath()
+            path.addEllipse(circle)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setClipPath(path)
+            painter.drawPixmap(circle.toRect(), pixmap)
+        else:
+            dark = isDarkTheme()
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(255, 255, 255, 50) if dark else QColor(0, 0, 0, 50))
+            painter.drawEllipse(circle)
+            initial = (author.name[:1] if author.name else "?").upper()
+            painter.setFont(getFont(max(12, size // 2)))
+            painter.setPen(Qt.GlobalColor.white if dark else Qt.GlobalColor.black)
+            painter.drawText(circle, Qt.AlignmentFlag.AlignCenter, initial)
+        painter.restore()
+
+
+class PawchiveTableView(QFrame):
+    """Inline L1 Pawchive author browser with search card, platform pills and virtual table."""
+
     closed = Signal()
 
     def __init__(self, authors_db: PawchiveAuthorsDb, parent):
-        super().__init__()
+        super().__init__(parent)
+        self.setObjectName("PawchiveAuthorsBrowser")
         self.interface = parent
         self.authors_db = authors_db
         self._table_initialized = False
 
         self._avatar_size = 32
-        self._avatar_col_width = 44
-        self._avatar_row_height = 40
+        self._avatar_col_width = 52
+        self._avatar_row_height = 42
         self._avatar_task_mgr = AsyncTaskManager(self)
         self._avatar_cache = AvatarCache(temp_p.joinpath("pawchive_avatars.pkl"), accept=is_jpeg)
         self._avatar_cache.load()
-        self._avatar_widgets: t.Dict[int, ImageLabel] = {}
-        self._avatar_pending: t.List[t.Tuple[PawchiveAuthor, ImageLabel]] = []
+        self._avatar_pixmaps: t.Dict[str, QPixmap] = {}
+        self._avatar_pending: t.List[PawchiveAuthor] = []
+        self._avatar_pending_keys: set[str] = set()
+        self._avatar_failed: set[str] = set()
         self._avatar_max_concurrent = 12
-        self._avatar_max_attempts = 3
+        self._avatar_max_attempts = 2
         self._avatar_attempts: t.Dict[str, int] = {}
-        self._avatar_sync_scheduled = False
         self._avatar_save_timer = QTimer(self)
         self._avatar_save_timer.setSingleShot(True)
         self._avatar_save_timer.timeout.connect(self._avatar_cache.save)
         self._search_debounce = QTimer(self)
         self._search_debounce.setSingleShot(True)
-        self._search_debounce.setInterval(200)
+        self._search_debounce.setInterval(250)
         self._search_debounce.timeout.connect(self._apply_pending_search)
         self._pending_search_text = ""
 
-        self.titleBar.minBtn.hide()
-        self.titleBar.maxBtn.hide()
-        self.titleBar.closeBtn.hide()
-
-        parent_width = parent.width()
-        parent_height = parent.height()
-        window_width = int(parent_width * 0.9)
-        window_height = int(parent_height * 0.7)
-
-        self.resize(window_width, window_height)
-        screen = QGuiApplication.primaryScreen()
-        screen_geo = screen.geometry()
-        self.move(
-            int((screen_geo.width() - window_width) / 2),
-            int((screen_geo.height() - window_height) / 2)
-        )
-
-        self.layout = VBoxLayout(self)
+        self.layout = QVBoxLayout(self)
         self.layout.setContentsMargins(0, 0, 0, 0)
+        self.layout.setSpacing(8)
 
         self.virtual_model = VirtualPawchiveTableModel(authors_db)
+        self.virtual_model.row_count_changed.connect(self._on_row_count_changed)
 
         self.set_table()
         self.setupUi()
 
     def setupUi(self):
-        first_row = QHBoxLayout()
-        first_row.addWidget(self.tableView)
+        self.query_frame = QFrame(self)
+        self.query_frame.setObjectName("PawchiveSearchQueryGroup")
+        query_row = QHBoxLayout(self.query_frame)
+        query_row.setContentsMargins(12, 10, 12, 10)
+        query_row.setSpacing(8)
 
-        second_row = QHBoxLayout()
-        spacerItem = QtWidgets.QSpacerItem(40, 20, QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Minimum)
-        self.closeBtn = TransparentToolButton(FIF.CLOSE, self)
-        self.closeBtn.clicked.connect(self.hide)
-        self.searchEdit = LineEdit(self)
+        self.searchEdit = SearchLineEdit(self.query_frame)
+        self.searchEdit.setMinimumHeight(38)
         self.searchEdit.setPlaceholderText(qtTrId("pawchive.table.search_placeholder"))
-        self.searchEdit.textChanged.connect(self._on_search_text_changed)
         self.searchEdit.setClearButtonEnabled(True)
-        self.favBtn = TransparentTogglePushButton(FIF.HEART, qtTrId("pawchive.table.view_favorites"), self)
-        self.favBtn.clicked.connect(self.toggle_favorites_view)
-        second_row.addWidget(self.searchEdit)
-        second_row.addWidget(self.favBtn)
-        second_row.addItem(spacerItem)
-        second_row.addWidget(self.closeBtn)
+        self.searchEdit.textChanged.connect(self._on_search_text_changed)
+        self.searchEdit.searchSignal.connect(self._apply_search_immediate)
+        self.searchEdit.clearSignal.connect(lambda: self._apply_search_immediate(""))
+        self.searchEdit.returnPressed.connect(lambda: self._apply_search_immediate(self.searchEdit.text()))
+        FluentMonkeyPatch.rbutton_menu_lineEdit(self.searchEdit)
 
-        self.layout.addLayout(first_row)
-        self.layout.addLayout(second_row)
+        self.favBtn = TransparentToggleToolButton(FIF.HEART, self.query_frame)
+        self.favBtn.setFixedSize(38, 38)
+        self.favBtn.setToolTip(qtTrId("pawchive.table.view_favorites"))
+        self.favBtn.clicked.connect(self.toggle_favorites_view)
+
+        self.count_label = CaptionLabel("0", self.query_frame)
+        self.count_label.setObjectName("PawchiveAuthorCountLabel")
+        self.count_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        query_row.addWidget(self.searchEdit, 1)
+        query_row.addWidget(self.favBtn)
+        query_row.addWidget(self.count_label)
+
+        self.service_scroll = SingleDirectionScrollArea(self, orient=Qt.Orientation.Horizontal)
+        self.service_scroll.setObjectName("PawchiveServiceScroll")
+        self.service_scroll.setWidgetResizable(False)
+        self.service_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.service_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.service_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.service_scroll.enableTransparentBackground()
+        self.service_scroll.setFixedHeight(36)
+        self.service_chips = _ServiceChipGroup(_PAWCHIVE_SERVICES, self.service_scroll)
+        self.service_chips.setObjectName("PawchiveServiceChips")
+        self.service_chips.service_changed.connect(self._on_service_changed)
+        self.service_scroll.setWidget(self.service_chips)
+        self.service_chips.setAutoFillBackground(False)
+
+        self.layout.addWidget(self.query_frame)
+        self.layout.addWidget(self.service_scroll)
+        self.layout.addWidget(self.tableView, 1)
 
     def set_table(self):
         self.tableView = TableView(self)
-        self.tableView.setBorderRadius(15)
+        self._avatar_delegate = _PawchiveAvatarDelegate(self.tableView, self)
+        self.tableView.delegate = self._avatar_delegate
+        self.tableView.setItemDelegate(self._avatar_delegate)
+        self.tableView.setBorderRadius(12)
         self.tableView.setWordWrap(False)
-        table_width = self.width()
-        table_height = self.height() - 60
-        self.tableView.setFixedSize(table_width, table_height)
         self.tableView.verticalHeader().hide()
+        self.tableView.setSelectRightClickedRow(True)
 
         self.tableView.setModel(self.virtual_model)
-        self.tableView.horizontalHeader().setStretchLastSection(True)
-
         self.tableView.setSortingEnabled(True)
         self.tableView.horizontalHeader().setSortIndicatorShown(True)
         self.tableView.horizontalHeader().setSortIndicator(3, Qt.DescendingOrder)
-
-        self.virtual_model.layoutChanged.connect(self._schedule_avatar_sync)
-        self.virtual_model.modelReset.connect(self._schedule_avatar_sync)
-        # 窗口是异步取的：modelReset 到达时行数据往往还没回来（作者为 None），
-        # 头像列会整片空着。窗口到货发 dataChanged，这里再补一轮头像同步。
-        self.virtual_model.dataChanged.connect(self._schedule_avatar_sync)
+        self.tableView.viewport().installEventFilter(self)
 
         self._apply_column_layout()
 
-        self.tableView.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
-        self.tableView.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
+        self.tableView.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tableView.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
 
-        self.tableView.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tableView.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tableView.customContextMenuRequested.connect(self.on_right_click)
-        # P1：双击作者 → 打开 L2 作品网格（旧链 send_to_input 保留，P5 才清）。
         self.tableView.doubleClicked.connect(self._on_row_double_clicked)
+
+    def eventFilter(self, watched, event):
+        table = getattr(self, "tableView", None)
+        viewport = table.viewport() if table is not None else None
+        if viewport is not None and watched is viewport and event.type() == QEvent.Type.Resize:
+            self._apply_column_layout()
+        return super().eventFilter(watched, event)
+
+    def _on_row_count_changed(self, count: int):
+        if hasattr(self, "count_label"):
+            self.count_label.setText(f"{int(count):,}")
+        if hasattr(self.interface, "_sync_tip_line"):
+            self.interface._sync_tip_line()
+
+    def _on_service_changed(self, service: str):
+        self._clear_avatar_widgets()
+        self.virtual_model.apply_service(service)
+        if hasattr(self.interface, "_sync_tip_line"):
+            self.interface._sync_tip_line()
+
+    def reload(self):
+        """Refresh author table counts after database download or FTS build."""
+        self.authors_db._fts_ready_cached = None
+        self.virtual_model._reload_count(reset_window=True)
+
+    def present(self):
+        """Focus search input when switching back to the inline author browser."""
+        self.searchEdit.setFocus()
 
     def _on_row_double_clicked(self, index):
         if not index.isValid():
@@ -630,8 +837,6 @@ class PawchiveTableView(FramelessWindow):
         author = self.virtual_model.get_author_at_row(index.row())
         if author is None:
             return
-        # 统一走本类入口：出图后由 open_author_works 负责收起作者表，
-        # 双击与右键「查看作品」关窗行为必须一致（旧代码直连 interface 不会关窗）。
         self.open_author_works(author)
 
     def _on_search_text_changed(self, text: str):
@@ -639,25 +844,30 @@ class PawchiveTableView(FramelessWindow):
         self._search_debounce.start()
 
     def _apply_pending_search(self):
+        self._clear_avatar_widgets()
         self.virtual_model.apply_filter(self._pending_search_text)
 
-    def filter_table(self, text):
+    def _apply_search_immediate(self, text: str):
+        self._search_debounce.stop()
+        self._pending_search_text = text
+        self._clear_avatar_widgets()
         self.virtual_model.apply_filter(text)
+
+    def filter_table(self, text):
+        self._apply_search_immediate(text)
 
     def toggle_favorites_view(self):
         if self.favBtn.isChecked():
-            self.searchEdit.clear()
-            self.searchEdit.setDisabled(True)
             self.show_favorites_only()
         else:
-            self.searchEdit.setDisabled(False)
             self.show_all_authors()
 
     def show_favorites_only(self):
         favorite_ids = pawchive_cfg.fav.get_favorites()
+        self._clear_avatar_widgets()
         self.virtual_model.show_favorites_only(favorite_ids)
         self._apply_column_layout()
-        self._schedule_avatar_sync()
+        self.tableView.viewport().update()
 
     def show_all_authors(self):
         self._clear_avatar_widgets()
@@ -665,150 +875,129 @@ class PawchiveTableView(FramelessWindow):
         self._apply_column_layout()
 
     def _apply_column_layout(self):
-        tb_width = self.tableView.width()
+        tb_width = self.tableView.viewport().width()
+        if tb_width <= 0:
+            tb_width = self.tableView.width()
         vh = self.tableView.verticalHeader()
+        vh.setDefaultSectionSize(self._avatar_row_height)
+        header = self.tableView.horizontalHeader()
+        header.setStretchLastSection(False)
+        query = self.virtual_model.current_query()
+        order = Qt.SortOrder.DescendingOrder if query.sort_desc else Qt.SortOrder.AscendingOrder
+        sort_idx = _PAWCHIVE_SORT_COLUMNS.index(query.sort_column) if query.sort_column in _PAWCHIVE_SORT_COLUMNS else 3
         if self.virtual_model.favorites_only_mode:
-            vh.setDefaultSectionSize(self._avatar_row_height)
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+            header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+            header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+            header.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+            header.setSectionResizeMode(4, QHeaderView.ResizeMode.Interactive)
             self.tableView.setColumnWidth(0, self._avatar_col_width)
-            self.tableView.setColumnWidth(1, int(tb_width * 0.26))
-            self.tableView.setColumnWidth(2, int(tb_width * 0.18))
-            self.tableView.setColumnWidth(3, int(tb_width * 0.24))
-            self.tableView.setColumnWidth(4, int(tb_width * 0.18))
+            avail = max(320, tb_width - self._avatar_col_width)
+            self.tableView.setColumnWidth(2, max(92, int(avail * 0.16)))
+            self.tableView.setColumnWidth(3, max(108, int(avail * 0.18)))
+            self.tableView.setColumnWidth(4, max(84, int(avail * 0.14)))
+            header.setSortIndicator(sort_idx + 1, order)
         else:
-            vh.setDefaultSectionSize(30)
-            self.tableView.setColumnWidth(0, int(tb_width * 0.3))
-            self.tableView.setColumnWidth(1, int(tb_width * 0.2))
-            self.tableView.setColumnWidth(2, int(tb_width * 0.25))
-            self.tableView.setColumnWidth(3, int(tb_width * 0.2))
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+            header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+            header.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+            avail = max(320, tb_width)
+            self.tableView.setColumnWidth(1, max(104, int(avail * 0.18)))
+            self.tableView.setColumnWidth(2, max(116, int(avail * 0.20)))
+            self.tableView.setColumnWidth(3, max(88, int(avail * 0.16)))
+            header.setSortIndicator(sort_idx, order)
 
-    def _schedule_avatar_sync(self):
-        if self._avatar_sync_scheduled:
-            return
-        self._avatar_sync_scheduled = True
-        safe_single_shot(0, self._sync_avatar_widgets)
-
-    def _sync_avatar_widgets(self):
-        self._avatar_sync_scheduled = False
-        if not self.virtual_model.favorites_only_mode:
-            return
-
-        self._clear_avatar_widgets()
-        rows = self.virtual_model.rowCount()
-        for row in range(rows):
-            idx = self.virtual_model.index(row, 0)
-            author = self.virtual_model.get_author_at_row(row)
-            if not author:
-                continue
-
-            label = ImageLabel(self.tableView)
-            label.scaledToHeight(self._avatar_size)
-            label.scaledToWidth(self._avatar_size)
-            self._set_placeholder(label)
-            label.setProperty("avatar_key", self._avatar_key(author))
-            self.tableView.setIndexWidget(idx, label)
-            self._avatar_widgets[row] = label
-
-            cached = self._avatar_cache.get(self._avatar_key(author))
-            if cached:
-                self._apply_bytes_to_label(label, cached)
-                continue
-            self._start_download(author, label)
+    def resolve_avatar_pixmap(self, author: PawchiveAuthor) -> QPixmap | None:
+        """Return cached avatar pixmap or queue a background fetch for the creator."""
+        key = self._avatar_key(author)
+        pixmap = self._avatar_pixmaps.get(key)
+        if pixmap is not None:
+            return pixmap
+        cached = self._avatar_cache.get(key)
+        if cached:
+            pm = QPixmap()
+            if pm.loadFromData(cached):
+                self._avatar_pixmaps[key] = pm
+                return pm
+        if key not in self._avatar_failed:
+            self._start_download(author)
+        return None
 
     def _clear_avatar_widgets(self):
         self._avatar_pending.clear()
+        self._avatar_pending_keys.clear()
         self._avatar_attempts.clear()
-        for w in self._avatar_widgets.values():
-            if self._widget_alive(w):
-                w.setParent(None)
-                w.deleteLater()
-        self._avatar_widgets.clear()
 
-    def _start_download(self, author: PawchiveAuthor, label: ImageLabel):
+    def _start_download(self, author: PawchiveAuthor):
         key = self._avatar_key(author)
+        if key in self._avatar_failed or key in self._avatar_pixmaps:
+            return
         task_id = f"av_{key}"
         if self._avatar_task_mgr.is_task_running(task_id):
             return
         if len(self._avatar_task_mgr.get_running_tasks()) >= self._avatar_max_concurrent:
-            self._avatar_pending.append((author, label))
+            if key not in self._avatar_pending_keys:
+                self._avatar_pending_keys.add(key)
+                self._avatar_pending.append(author)
             return
 
         config = TaskConfig(
             task_func=lambda _url=author.avatar: fetch_avatar_bytes(_url),
-            success_callback=lambda data, _k=key, _l=label: self._on_download_ok(_k, _l, data),
-            error_callback=lambda err, _k=key, _a=author, _l=label: self._on_download_error(_k, _a, _l),
+            success_callback=lambda data, _k=key: self._on_download_ok(_k, data),
+            error_callback=lambda err, _k=key, _a=author: self._on_download_error(_k, _a, err),
             tooltip_title="",
+            show_tooltip=False,
             show_success_info=False,
             show_error_info=False,
             tooltip_parent=None,
         )
         self._avatar_task_mgr.execute_task(task_id, config)
 
-    def _on_download_ok(self, key: str, label: ImageLabel, data: bytes):
+    def _on_download_ok(self, key: str, data: bytes):
         self._avatar_attempts.pop(key, None)
+        self._avatar_failed.discard(key)
         scaled = to_avatar_jpeg(data, self._avatar_size)
         if not scaled:
+            self._avatar_failed.add(key)
             self._drain_pending()
             return
         self._avatar_cache.set(key, scaled)
         self._avatar_save_timer.start(800)
-        if not self._widget_alive(label):
-            self._drain_pending()
-            return
-        try:
-            if label.property("avatar_key") != key:
-                self._drain_pending()
-                return
-        except RuntimeError:
-            self._drain_pending()
-            return
-        self._apply_bytes_to_label(label, scaled)
+        pm = QPixmap()
+        if pm.loadFromData(scaled):
+            self._avatar_pixmaps[key] = pm
+            self.tableView.viewport().update()
         self._drain_pending()
 
-    def _on_download_error(self, key: str, author: PawchiveAuthor, label: ImageLabel):
-        # fetch_avatar_bytes 内部已做瞬时错误退避重试；这里再排队一轮更晚的重试，
-        # 覆盖「整段网络抖动超过单次任务重试窗口」的情况，避免头像停留在灰占位。
+    def _on_download_error(self, key: str, author: PawchiveAuthor, err: object = None):
+        err_text = str(err or "")
+        non_transient = "invalid_avatar_response" in err_text or " 404 " in err_text or " 403 " in err_text
         attempts = self._avatar_attempts.get(key, 0) + 1
         self._avatar_attempts[key] = attempts
-        if attempts < self._avatar_max_attempts and self._widget_alive(label):
-            self._avatar_pending.append((author, label))
+        if non_transient or attempts >= self._avatar_max_attempts:
+            self._avatar_failed.add(key)
+        elif key not in self._avatar_pending_keys:
+            self._avatar_pending_keys.add(key)
+            self._avatar_pending.append(author)
         self._drain_pending()
-
-    def _apply_bytes_to_label(self, label: ImageLabel, img_bytes: bytes):
-        pm = QPixmap()
-        if not pm.loadFromData(img_bytes):
-            return
-        label.setImage(pm)
-        label.setFixedSize(self._avatar_size, self._avatar_size)
-
-    def _set_placeholder(self, label: ImageLabel):
-        ph = QPixmap(self._avatar_size, self._avatar_size)
-        ph.fill(QColor(235, 235, 235))
-        label.setImage(ph)
-        label.setFixedSize(self._avatar_size, self._avatar_size)
 
     @staticmethod
     def _avatar_key(author: PawchiveAuthor) -> str:
         return f"{author.service}:{author.id}"
 
-    @staticmethod
-    def _widget_alive(w) -> bool:
-        if w is None:
-            return False
-        try:
-            w.objectName()
-            return True
-        except RuntimeError:
-            return False
-
     def _drain_pending(self):
         if not self.virtual_model.favorites_only_mode:
             self._avatar_pending.clear()
+            self._avatar_pending_keys.clear()
             return
         while self._avatar_pending and len(self._avatar_task_mgr.get_running_tasks()) < self._avatar_max_concurrent:
-            author, label = self._avatar_pending.pop(0)
-            if not self._widget_alive(label):
+            author = self._avatar_pending.pop(0)
+            key = self._avatar_key(author)
+            self._avatar_pending_keys.discard(key)
+            if key in self._avatar_failed or key in self._avatar_pixmaps:
                 continue
-            self._start_download(author, label)
+            self._start_download(author)
             break
 
     def closeEvent(self, event):
@@ -831,37 +1020,24 @@ class PawchiveTableView(FramelessWindow):
 
         self.virtual_model.current_row_author = selected_author
 
-        commandBar = CommandBarView()
-        # 两个"看作品"入口图标不同但旧文案同名（都是「查看其作品」），用户分不出
-        # 点哪个会在本页开网格、哪个会踢到浏览器 —— 文案必须各自说清落点。
+        menu = RoundMenu(parent=self.tableView)
         works_action = Action(FIF.PHOTO, qtTrId("pawchive.table.browse_works"))
         works_action.triggered.connect(lambda: self.open_author_works(selected_author))
         link_action = Action(FIF.LINK, qtTrId("pawchive.table.open_in_browser"))
         link_action.triggered.connect(lambda: self.open_author_link(selected_author))
         fav_action = Action(FIF.HEART, qtTrId("pawchive.table.favorite_locally"))
         fav_action.triggered.connect(lambda: self.fav_author(selected_author))
-        # 顺序 = 主任务（在本页看）→ 备选（浏览器）→ 本地动作。
-        # 「发送至输入框」不再出现：宿主没有 ``focus_author``，P5 又删了输入框，
-        # 该动作只会弹一条 InfoBar，留着就是"以为还能用"的误导源。
-        commandBar.addAction(works_action)
-        commandBar.addAction(link_action)
-        commandBar.addAction(fav_action)
-        commandBar.resizeToSuitableWidth()
-
-        target_pos = self.tableView.mapToGlobal(position)
-        Flyout.make(commandBar, target=target_pos, parent=self, aniType=FlyoutAnimationType.FADE_IN)
+        menu.addAction(works_action)
+        menu.addAction(link_action)
+        menu.addAction(fav_action)
+        menu.exec(self.tableView.viewport().mapToGlobal(position))
 
     def open_author_works(self, author):
-        """双击/右键「查看其作品」→ 在 L2 网格里打开该作者，并收起作者表。
-
-        出图后作品层铺满页面，作者表若继续浮在上层只会挡住网格；实例不销毁，
-        底栏「作者表格」按钮经 ``_present_table_window`` 可随时重新 show。
-        """
+        """Open selected author works in L2 tab view."""
         self.interface.open_author_works(author)
-        self.hide()
 
     def open_author_link(self, author):
-        """打开作者链接"""
+        """Open author page in system browser."""
         author_url = f"https://{domain}/{author.service}/user/{author.id}"
         QDesktopServices.openUrl(QUrl(author_url))
 
@@ -870,10 +1046,15 @@ class PawchiveTableView(FramelessWindow):
         action_text = qtTrId("pawchive.favorite.added") if is_favorited else qtTrId("pawchive.favorite.removed")
         at = InfoBar.success if is_favorited else InfoBar.warning
         at(
-            title="", content=qtTrId("pawchive.table.action_label").format(action_text=action_text, author_name=author.name),
-            orient=Qt.Horizontal, position=InfoBarPosition.TOP,
-            duration=2000, parent=self
+            title="",
+            content=qtTrId("pawchive.table.action_label").format(action_text=action_text, author_name=author.name),
+            orient=Qt.Horizontal,
+            position=InfoBarPosition.TOP,
+            duration=2000,
+            parent=self.interface,
         )
+        if self.favBtn.isChecked():
+            self.show_favorites_only()
 
 
 class _GridDownloadBridge(QObject):
@@ -934,20 +1115,20 @@ class PawchiveInterface(QFrame):
         super().__init__(parent=parent)
         self.parent_window = parent
         self.table_inited = False
-        self.table_window = None
+        self.table_window: PawchiveTableView | None = None
+        self.works_bar: PawchiveTabsBar | None = None
         self._table_task_mgr = AsyncTaskManager(self) if parent is not None else None
+        self._download_ring_busy = False
+        self._download_total = 0
+        self._download_completed: set[str] = set()
         self.setObjectName("PawchiveInterface")
         self.setupUi()
         self._gate = PawchiveGateLayer(self)
         self._gate.download_requested.connect(self._download_authors_db)
         self._gate_ready = False
-        # P1：L2 作品网格层（懒创建，覆盖在页面上；P5 已清掉旧表单与日志台）。
-        self.works_bar = None
-        # R5：切换服务模式时禁止中断在跑的下载。置位源见 ``server_mode_switch_blockers``。
+        self._fts_ensure_started = False
+        self._db_bg_refresh_started = False
         self._download_busy = False
-        # ---- 环境探测（异步）----
-        # 不在主线程探：is_ready() 拿引擎锁后做 RPC ping，后台下载线程持锁时主线程就卡住
-        # （见 env_probe 模块 docstring）。_env_probe_funcs 只在测试/探针里替换。
         self._env_prober = EnvProber(self)
         self._env_prober.aria2_ready.connect(
             self._on_env_aria2, Qt.ConnectionType.QueuedConnection
@@ -956,25 +1137,17 @@ class PawchiveInterface(QFrame):
             self._on_env_redis, Qt.ConnectionType.QueuedConnection
         )
         self._env_probe_funcs = (probe_aria2, probe_redis)
-        #: 上次探测**发起**时间（monotonic）：节流按发起算，卡住的探测不该让节流放行。
         self._env_probe_at = 0.0
-        #: 本轮还没回的服务（超时兜底按它逐个渲染）。
         self._env_pending: set[str] = set()
-        #: 最近一次已知结论（仅用于诊断/探针，UI 状态以左下 InfoBar 为准）。
         self._env_values: dict[str, bool] = {}
-        #: 缺失提示条（按 kind 去重）：常驻顶部条已删除，改为左下 InfoBar。
         self._env_notice_bars: dict[str, InfoBar] = {}
-        #: 用户/定时器关掉的 kind：本轮缺失不再反复弹，依赖恢复或手动重探（force）时解除。
         self._env_notice_muted: set[str] = set()
         self._env_probe_timeout = QTimer(self)
         self._env_probe_timeout.setSingleShot(True)
         self._env_probe_timeout.setInterval(PROBE_TIMEOUT_MS)
         self._env_probe_timeout.timeout.connect(self._on_env_probe_timeout)
-        theme_mgr.subscribe(self._apply_bottom_bar_theme)
+        theme_mgr.subscribe(self._apply_shell_theme)
         self.destroyed.connect(self._on_interface_destroyed)
-        # R2/B1：viewer 首帧原图/缩略图决策要用的站点测速。singleShot(0) 挪出构造
-        # 关键路径；真正的网络测速在 _kickoff 里丢后台线程（ensure_speed 同步阻塞）。
-        # ensure_speed 内部按 site 去重（含失败负缓存），每次 __init__ 调都安全。
         QTimer.singleShot(0, self._kickoff_viewer_speed_probe)
 
     def _kickoff_viewer_speed_probe(self) -> None:
@@ -1010,74 +1183,120 @@ class PawchiveInterface(QFrame):
             pass
 
     def _on_interface_destroyed(self, _obj=None) -> None:
-        theme_mgr.unsubscribe(self._apply_bottom_bar_theme)
+        theme_mgr.unsubscribe(self._apply_shell_theme)
 
     def showEvent(self, event):
         super().showEvent(event)
-        # 存储路径可能在设置页被改过：每次进页面重读一次，别让 tooltip 停在旧值。
         self._refresh_open_btn_hint()
+        self._update_filter_badge()
         self._ensure_ready()
+        self._sync_tab_scroll_controls()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if self._gate.isVisible():
             self._gate.setGeometry(self.rect())
             self._gate.raise_()
-        if self.works_bar is not None and self.works_bar.isVisible():
-            self.works_bar.setGeometry(self._works_area())
-            self.works_bar.raise_()
-        self.bottom_bar.raise_()
-        # env 条用 NONE 自行定位，不受 manager 的 resize eventFilter 管辖，
-        # 窗口缩放后必须自己按新的底栏上沿重排。
+        self._sync_tab_scroll_controls()
+        self._place_page_nav()
         if self._env_notice_bars:
             self._place_env_notices()
 
-    def _works_area(self) -> QRect:
-        """L2 覆盖层可占的区域：**底栏之上**，绝不覆盖底栏按钮。
+    def eventFilter(self, watched, event):
+        if watched is getattr(self, "content_shell", None) and event.type() == QEvent.Type.Resize:
+            self._place_page_nav()
+        return super().eventFilter(watched, event)
 
-        交付现场事故：作品层用 ``self.rect()`` 铺满整页并 ``raise_()``，顶栏
-        「作者表格 / 过滤规则 / 打开目录」三个按钮看得见却完全点不动——子控件把
-        鼠标事件截走了。入口按钮现在收在贴底的操作条里，覆盖层只能占到它上沿；
-        底栏始终是用户的退路（返回作者表、改过滤、开目录、翻页）。
-        """
-        bottom = self.bottom_bar.geometry().top() - _WORKS_BOTTOM_GAP
-        if bottom <= 0:
-            # 布局尚未算完（构造期 / 首次 show）：按底栏期望高度先兜底。
-            bottom = (
-                self.height()
-                - self.bottom_bar.sizeHint().height()
-                - _WORKS_BOTTOM_GAP
-            )
-        bottom = max(0, min(bottom, self.height()))
-        return QRect(0, 0, self.width(), max(0, bottom))
+    # ---- L1 ↔ L2 state & pagination ----
+    def is_l2_active(self) -> bool:
+        return (
+            self.works_bar is not None
+            and self.content_stack.currentWidget() is self.works_bar
+            and self.works_bar.active_tab() is not None
+        )
 
-    # ---- P1：作者 → 作品网格 ----
-    def _ensure_works_bar(self) -> PawchiveTabsBar:
-        if self.works_bar is None:
-            self.works_bar = PawchiveTabsBar(self)
-            self.works_bar.request_close.connect(self.close_author_works)
-            self.works_bar.active_tab_changed.connect(self._sync_page_nav)
-            self.works_bar.hide()
-        return self.works_bar
+    def _switch_to_l1(self) -> None:
+        if self.table_window is not None:
+            self.content_stack.setCurrentWidget(self.table_window)
+        self.showTbBtn.setChecked(True)
+        if self.works_bar is not None:
+            self.works_bar._sync_shared_toolbar()
+        self._sync_page_nav()
+        self._sync_tip_line()
+        self._refresh_open_btn_hint()
+        self._enforce_ring_badge_hidden()
 
-    # ---- 底栏页码：interface 持有唯一一份导航（对齐 danbooru 的单实例架构）----
+    def _switch_to_l2(self) -> None:
+        if self.works_bar is None or self.works_bar.active_tab() is None:
+            self._switch_to_l1()
+            return
+        self.content_stack.setCurrentWidget(self.works_bar)
+        self.showTbBtn.setChecked(False)
+        self.works_bar._sync_shared_toolbar()
+        self._sync_page_nav()
+        self._sync_tip_line()
+        self._refresh_open_btn_hint()
+        self._enforce_ring_badge_hidden()
+
+    def _on_toggle_authors_view(self) -> None:
+        if self.works_bar is None or self.works_bar.active_tab() is None:
+            self._switch_to_l1()
+            return
+        if self.is_l2_active():
+            self._switch_to_l1()
+        else:
+            self._switch_to_l2()
+
+    def _on_works_active_tab_changed(self, tab) -> None:
+        has_tabs = tab is not None and self.works_bar is not None and self.works_bar.stack.count() > 0
+        self.pivot_shell.setVisible(has_tabs)
+        if not has_tabs:
+            self._switch_to_l1()
+        else:
+            self._sync_page_nav(tab)
+            self._sync_tip_line()
+        self._sync_tab_scroll_controls()
+        self._refresh_open_btn_hint()
+        self._enforce_ring_badge_hidden()
+
+    def _on_tab_bar_clicked(self, _index: int) -> None:
+        if self.works_bar is not None and self.works_bar.active_tab() is not None:
+            self._switch_to_l2()
+
+    def _sync_tip_line(self) -> None:
+        if not hasattr(self, "tip_line"):
+            return
+        palette = pawchive_style.PawchiveUiPalette.current()
+        if self.is_l2_active():
+            tab = self.works_bar.active_tab()
+            if tab is not None:
+                header = _html.escape(f"{tab.author_name} ({tab.service})" if tab.service else tab.author_name)
+                detail = _html.escape(tab.count_text())
+                self.tip_line.setText(
+                    f"<span style='color:{palette.text};'>{header}</span>"
+                    f" <span style='color:{palette.muted_text};'>· {detail}</span>"
+                )
+                return
+        if self.table_window is not None:
+            count = self.table_window.virtual_model.rowCount()
+            svc_label = self.table_window.service_chips.current_label()
+            fav_suffix = f" · {qtTrId('pawchive.table.view_favorites')}" if self.table_window.favBtn.isChecked() else ""
+            summary = _html.escape(f"{svc_label} · {count:,}{fav_suffix}")
+            self.tip_line.setText(f"<span style='color:{palette.muted_text};'>{summary}</span>")
+            return
+        self.tip_line.setText("")
+
     def _sync_page_nav(self, tab=None):
-        """用当前 active tab 的状态刷新**唯一**的 ``self.page_nav``。
-
-        旧实现让每个 tab 各持一个 nav，靠 setParent/addWidget 搬进底栏；切/关 tab
-        时搬移失败会残留孤儿 nav，底栏出现两套「‹ n ›」（截图现场事故）。现在
-        nav 实例归 interface 全周期唯一一份，tab 只通过 ``grid.state`` 提供状态，
-        本方法只改这一份控件的 state/visible——结构上不再可能重复。
-        """
-        bar = getattr(self, "works_bar", None)
-        active = bar.active_tab() if bar is not None else None
-        # 传入 tab 仅作提示；真正以 active_tab 为准，避免非 active tab 的状态
-        # 通过 nav_state_changed 信号反向刷到界面上。
+        """Sync the single ``PawchivePageNav`` instance with the active L2 tab."""
         del tab
-        nav = self.page_nav
-        if active is None or bar is None or not bar.isVisible():
-            self.page_nav_holder.hide()
-            self._nav_divider.hide()
+        nav = getattr(self, "page_nav", None)
+        if nav is None:
+            return
+        if not self.is_l2_active():
+            nav.hide()
+            return
+        active = self.works_bar.active_tab()
+        if active is None:
             nav.hide()
             return
         state = active.grid.state
@@ -1087,12 +1306,25 @@ class PawchiveInterface(QFrame):
             has_more=state.has_more_results,
             loading=state.loading,
         )
-        nav.show()
-        self.page_nav_holder.show()
-        self._nav_divider.show()
+        self._place_page_nav()
+
+    def _place_page_nav(self) -> None:
+        nav = getattr(self, "page_nav", None)
+        shell = getattr(self, "content_shell", None)
+        if nav is None or shell is None:
+            return
+        nav.adjustSize()
+        width = max(nav.width(), nav.sizeHint().width())
+        height = max(nav.height(), nav.sizeHint().height())
+        nav.resize(width, height)
+        x = max(12, shell.width() - width - 18)
+        y = max(12, shell.height() - height - 14)
+        nav.move(x, y)
+        if nav.isVisible():
+            nav.raise_()
 
     def _on_page_nav_requested(self, page: int):
-        """唯一 nav 的翻页请求 → 当前 active tab 替换式加载目标页。"""
+        """Handle pagination requests for the active L2 tab."""
         bar = getattr(self, "works_bar", None)
         active = bar.active_tab() if bar is not None else None
         if active is None:
@@ -1100,49 +1332,35 @@ class PawchiveInterface(QFrame):
         self._load_author_page(active, page=int(page), replace=True)
 
     def open_author_works(self, author):
-        """双击/右键「查看其作品」→ 打开该作者的 L2 网格 tab。"""
-        bar = self._ensure_works_bar()
+        """Open author works in an L2 tab and switch content stack to L2."""
+        bar = self.works_bar
+        if bar is None:
+            return None
         tab = bar.open_author(
             author_name=str(getattr(author, "name", "") or ""),
             service=str(getattr(author, "service", "") or ""),
             creator_id=str(getattr(author, "id", "") or ""),
         )
-        tab.request_next_page.connect(lambda t=tab: self._load_author_page(t, next_page=True))
-        tab.request_page.connect(lambda page, t=tab: self._load_author_page(t, page=page))
-        tab.retry_requested.connect(lambda t=tab: self._load_author_page(t))
-        # tab 数据更新（append/reset/加载态）只发状态信号，宿主据此刷新唯一 nav；
-        # UniqueConnection 防止重复打开同一 tab 时重复接线。
-        try:
-            tab.nav_state_changed.connect(
-                self._sync_page_nav, Qt.ConnectionType.UniqueConnection
+        if not getattr(tab, "_host_hooked", False):
+            tab._host_hooked = True
+            tab.request_next_page.connect(lambda t=tab: self._load_author_page(t, next_page=True))
+            tab.request_page.connect(lambda page, t=tab: self._load_author_page(t, page=page))
+            tab.retry_requested.connect(lambda t=tab: self._load_author_page(t))
+            tab.nav_state_changed.connect(self._sync_page_nav)
+            tab.toolbar_state_changed.connect(self._sync_tip_line)
+            tab.download_requested.connect(lambda keys, t=tab: self._submit_grid_download(t, keys))
+            tab.date_range_requested.connect(
+                lambda s, e, t=tab: self._on_date_range_requested(t, s, e)
             )
-        except TypeError:  # 老版本 PySide 无 UniqueConnection
-            if not getattr(tab, "_nav_hooked", False):
-                tab.nav_state_changed.connect(self._sync_page_nav)
-                tab._nav_hooked = True
-        # P2：网格发起的批量下载（工具栏勾选 / 组头「下载本帖」）的唯一消费者。
-        tab.download_requested.connect(lambda keys, t=tab: self._submit_grid_download(t, keys))
-        # 浮窗里选时间范围：先选已加载的，再按需自动翻页补齐（缩略图仍走懒加载，
-        # 不额外发请求 —— 翻页只多一次列表 API）。
-        tab.date_range_requested.connect(
-            lambda s, e, t=tab: self._on_date_range_requested(t, s, e)
-        )
-        bar.setGeometry(self._works_area())
-        bar.show()
-        bar.raise_()
-        # 覆盖层只占内容区，但底栏仍需在最前：先让布局把 bottom_bar 排好，
-        # 再抬一次，确保它不会被后建的子控件压住。
-        self.bottom_bar.raise_()
-        self._sync_page_nav(bar.active_tab())
-        # 已存在但上次没加载成功（或从未加载）的 tab：重新进入作者页时重试。
+        self.pivot_shell.show()
+        self._switch_to_l2()
+        self._sync_tab_scroll_controls()
         if not tab.grid.state.has_loaded_once or tab.grid.state.error:
             self._load_author_page(tab)
         return tab
 
     def close_author_works(self):
-        if self.works_bar is not None:
-            self.works_bar.hide()
-        self._sync_page_nav(None)
+        self._switch_to_l1()
 
     def _load_author_page(
         self,
@@ -1385,6 +1603,9 @@ class PawchiveInterface(QFrame):
 
         tab.set_download_activity(active=len(keys), failed=0)
         self._download_busy = True
+        self._download_total = len(keys)
+        self._download_completed = set()
+        self._set_download_ring(True, done=0, total=self._download_total)
         bridge = _GridDownloadBridge(self, tab)
         self._works_download_bridge = bridge  # 保命：任务跑完前不能被回收
         mgr = getattr(self, "_works_download_task_mgr", None)
@@ -1411,6 +1632,9 @@ class PawchiveInterface(QFrame):
                         )
                         for item in items
                     }
+                    # 进度回调在 submit 期间就会发出：映射表必须先于 submit 就位，
+                    # 否则 emit_progress 会把所有单文件进度当未知 identity 丢掉。
+                    bridge.set_idents(idents)
                     plan = await service.submit(
                         items,
                         on_progress=bridge.emit_progress,
@@ -1434,15 +1658,22 @@ class PawchiveInterface(QFrame):
                 ),
                 show_success_info=False,
                 show_error_info=False,
+                # 批量下载进度由工具栏 DualBusyRingHost 承载；青色 StateToolTip 会盖住右上角按钮。
+                show_tooltip=False,
             ),
         )
 
     def _on_grid_download_progress(self, tab, progress):
         """单文件进度 → 卡角环。``total_bytes is None`` 走不定式（禁 0 兜底）。"""
+        state = str(getattr(progress, "state", "") or "")
+        if state in ("complete", "removed", "error"):
+            self._download_completed.add(progress.identity_key)
+            self._set_download_ring(
+                True, done=len(self._download_completed), total=self._download_total
+            )
         key = self._works_download_bridge.key_for(progress.identity_key)
         if key is None:
             return
-        state = str(getattr(progress, "state", "") or "")
         if state in ("complete", "removed"):
             tab.set_card_download_state(key, "complete")
             return
@@ -1459,6 +1690,7 @@ class PawchiveInterface(QFrame):
     def _on_grid_download_done(self, tab, result, requested_keys):
         """完成回调：``to_submit`` 是完成数；失败数 = 提交前失败 + 提交报错。"""
         self._download_busy = False
+        self._set_download_ring(False)
         if result is None:
             tab.set_download_activity(active=0, failed=0)
             return
@@ -1500,6 +1732,7 @@ class PawchiveInterface(QFrame):
         失败后同时重探环境（``force=True``）：引擎没起来时用户当场就能看到提示。
         """
         self._download_busy = False
+        self._set_download_ring(False)
         tab.set_download_activity(active=0, failed=1)
 
         message, action_text, action = self._explain_download_error(error)
@@ -1686,6 +1919,7 @@ class PawchiveInterface(QFrame):
         解释（见 _refresh_env_notice）——用户即使没有 aria2 也能先浏览、勾选。
         """
         if self._gate_ready:
+            self._maybe_schedule_db_bg_refresh()
             self._refresh_env_notice()
             return
         ok, db_reason = pawchive_db_valid(authors_db_path())
@@ -1696,10 +1930,88 @@ class PawchiveInterface(QFrame):
             )
             self._refresh_env_notice()
             return
-        # 作者库合格：消散遮罩，页面可用。
         self._gate_ready = True
         self._gate.dismiss(self.rect())
+        self._ensure_fts_background()
+        self._maybe_schedule_db_bg_refresh()
         self._refresh_env_notice()
+
+    def _maybe_schedule_db_bg_refresh(self) -> None:
+        """本地库合格但超过 7 天：本会话内一次性静默后台刷新（SWR）。
+
+        全程不弹遮罩/提示/错误条：失败或离线只记 debug，继续用现有可用库。
+        """
+        if self._db_bg_refresh_started or self._table_task_mgr is None:
+            return
+        import time
+
+        try:
+            age_s = time.time() - authors_db_path().stat().st_mtime
+        except OSError:
+            return
+        if age_s <= _PAWCHIVE_DB_REFRESH_HOURS * 3600:
+            return
+        self._db_bg_refresh_started = True
+        self._table_task_mgr.execute_task(
+            _PAWCHIVE_DB_BG_REFRESH_TASK_ID,
+            TaskConfig(
+                task_func=lambda: _download_authors_db_task(force_refresh=True),
+                success_callback=self._on_db_bg_refreshed,
+                error_callback=self._on_db_bg_refresh_failed,
+                show_tooltip=False,
+                show_success_info=False,
+                show_error_info=False,
+            ),
+        )
+
+    def _on_db_bg_refreshed(self, result) -> None:
+        from loguru import logger
+
+        if getattr(result, "ready", False) and getattr(result, "downloaded", False):
+            logger.debug("[pawchive] author db silently refreshed")
+            if self.table_window is not None:
+                self.table_window.reload()
+            return
+        logger.debug("[pawchive] author db bg refresh kept existing db: {}", getattr(result, "errors", ()))
+
+    @staticmethod
+    def _on_db_bg_refresh_failed(error) -> None:
+        from loguru import logger
+
+        logger.debug("[pawchive] author db bg refresh failed, keeping existing db: {}", error)
+
+    def _ensure_fts_background(self):
+        if self._fts_ensure_started or self.table_window is None:
+            return
+        authors_db = self.table_window.authors_db
+        if authors_db.fts_ready():
+            return
+        self._fts_ensure_started = True
+        if self._table_task_mgr is None:
+            authors_db.ensure_fts(force=True)
+            self.table_window.reload()
+            return
+        if self._table_task_mgr.is_task_running(_PAWCHIVE_FTS_TASK_ID):
+            return
+
+        def _build_fts(_db: PawchiveAuthorsDb = authors_db):
+            if not _db.fts_ready():
+                _db.ensure_fts(force=True)
+            return _db
+
+        self._table_task_mgr.execute_task(
+            _PAWCHIVE_FTS_TASK_ID,
+            TaskConfig(
+                task_func=_build_fts,
+                success_callback=lambda _db: self.table_window.reload() if self.table_window else None,
+                error_callback=self._on_fts_failed,
+                tooltip_title=qtTrId("pawchive.author_db.preparing"),
+                tooltip_content=qtTrId("pawchive.author_db.building_index"),
+                show_success_info=False,
+                show_error_info=True,
+                tooltip_parent=self,
+            ),
+        )
 
     # ---- 环境提示：缺依赖时告诉用户"缺什么/影响什么/去哪补" ----
     #: 提示条自动消失时间：够看清+点「去设置」，又不至于像常驻条一样永远占着。
@@ -1824,22 +2136,17 @@ class PawchiveInterface(QFrame):
         return bar
 
     def _place_env_notices(self):
-        """把本页 env 提示条叠在底栏**上沿之上**（新的在最下、旧的依次上移）。
-
-        ``InfoBarPosition.NONE`` 不走 manager，没有动画/事件过滤器抢位；尺寸
-        取 bar 当前 sizeHint（show 之后已有效）。底栏高度用 sizeHint 兜底，
-        保证首次 show 布局尚未算完时也落在正确一侧。
-        """
-        bottom_bar_height = self.bottom_bar.sizeHint().height() or 44
-        top = max(0, self.height() - bottom_bar_height - _ENV_NOTICE_BOTTOM_GAP)
-        y = top
+        """Place env notice bars at the bottom-left inside ``content_shell``."""
+        shell_rect = self.content_shell.geometry() if hasattr(self, "content_shell") else self.rect()
+        x = max(_ENV_NOTICE_MARGIN, shell_rect.left() + _ENV_NOTICE_MARGIN)
+        y = max(0, (shell_rect.bottom() if shell_rect.height() > 0 else self.height()) - _ENV_NOTICE_MARGIN)
         for bar in reversed(list(self._env_notice_bars.values())):
             if bar is None:
                 continue
             try:
                 bar.adjustSize()
-                bar.move(_ENV_NOTICE_MARGIN, max(0, y - bar.height()))
-            except RuntimeError:  # bar 已被销毁
+                bar.move(x, max(0, y - bar.height()))
+            except RuntimeError:
                 continue
             y -= bar.height() + _ENV_NOTICE_SPACING
 
@@ -1921,135 +2228,367 @@ class PawchiveInterface(QFrame):
         if result.ready:
             self._gate_ready = True
             self._gate.dismiss(self.rect())
+            if self.table_window is not None:
+                self.table_window.reload()
             return
         errors = "；".join(result.errors) or qtTrId("pawchive.error.unknown_reason")
         self._gate.apply_state(message=qtTrId("pawchive.download.failed_multi").format(errors=errors), show_download=True, busy=False)
 
     def server_mode_switch_blockers(self) -> list[str]:
-        """方法名保留（宿主聚合按 descriptor 的 ``attr_name`` 调），判定源换成下载忙碌位。"""
         if self._download_busy:
             return ["pawchive script"]
         return []
 
+    def _install_tab_context_menu(self) -> None:
+        def build_menu(route_key: str) -> RoundMenu | None:
+            if self.works_bar is None:
+                return None
+            tab = self.works_bar.tab_for(route_key)
+            if tab is None:
+                return None
+            menu = RoundMenu(parent=self.tab_bar)
+            if tab.service and tab.creator_id:
+                open_action = Action(FIF.LINK, qtTrId("pawchive.table.open_in_browser"))
+                open_action.triggered.connect(
+                    lambda *_: QDesktopServices.openUrl(
+                        QUrl(f"https://{domain}/{tab.service}/user/{tab.creator_id}")
+                    )
+                )
+                menu.addAction(open_action)
+            close_action = Action(FIF.CLOSE, qtTrId("danbooru.tab.close"))
+            close_action.triggered.connect(lambda *_, k=route_key: self.works_bar.close_by_key(k))
+            menu.addAction(close_action)
+            return menu
+
+        FluentMonkeyPatch.rbutton_menu_tabBar(self.tab_bar, build_menu)
+
+    def _scroll_tabs(self, direction: int) -> None:
+        bar = self.tab_bar.horizontalScrollBar()
+        if bar.maximum() <= bar.minimum():
+            return
+        step = max(72, int(self.tab_bar.viewport().width() * 0.72))
+        bar.setValue(bar.value() + direction * step)
+
+    def _sync_tab_scroll_controls(self) -> None:
+        if not hasattr(self, "tab_bar"):
+            return
+        bar = self.tab_bar.horizontalScrollBar()
+        has_overflow = bar.maximum() > bar.minimum()
+        self.pivot_back_btn.setEnabled(has_overflow and bar.value() > bar.minimum())
+        self.pivot_forward_btn.setEnabled(has_overflow and bar.value() < bar.maximum())
+
+    def _update_filter_badge(self) -> None:
+        if not hasattr(self, "filter_badge"):
+            return
+        raw = str(pawchive_cfg.filterText.value or "").strip()
+        rules = [ln for ln in raw.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+        if rules:
+            self.filter_badge.set_count(len(rules))
+            self.filter_badge.show()
+            self.filter_badge.badge.raise_()
+        else:
+            self.filter_badge.hide()
+
     def setupUi(self):
-        """页面骨架：内容区（作者表 / 作品覆盖层）+ 贴着窗口底边的操作条。
+        """Build the 3-tier Fluent shell (top bar, tab strip shell, L1/L2 content shell)."""
+        self.main_layout = QVBoxLayout(self)
+        self.main_layout.setContentsMargins(14, 12, 14, 14)
+        self.main_layout.setSpacing(12)
 
-        旧四行表单（``kwEdit`` / 擦除 / 日期 / 运行）与运行日志台已随 P5 删除：
-        取数走进程内 ``PawchiveService``，反馈走网格与 ``InfoBar``，不再有
-        外置子进程与它的输出面。
+        # ---- Row 1: TitleBlock + Fluent action cluster ----
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 12, 0)
+        title_row.setSpacing(6)
 
-        **入口按钮在底栏**（2026-11-17 用户现场裁定）：作者表格 / 过滤规则 / 打开
-        保存目录都收到页面底边，和当前 tab 的页码导航同一排；顶边整条让给作品
-        覆盖层。底栏必须是**独立贴边 QFrame**，不能是浮在内容上的圆角卡片——
-        否则读成"后贴上去的一条便签"。
-        """
-        self.main_layout = VBoxLayout(self)
-        # 贴边：默认 9px 边距会把底栏托起来，四周露缝。
-        self.main_layout.setContentsMargins(0, 0, 0, 0)
-        self.main_layout.setSpacing(0)
+        self.title_block = QWidget(self)
+        self.title_block.setObjectName("PawchiveTitleBlock")
+        title_block_layout = QHBoxLayout(self.title_block)
+        title_block_layout.setContentsMargins(16, 12, 16, 12)
+        title_block_layout.setSpacing(16)
+        self.title_label = SubtitleLabel("Pawchive", self.title_block)
+        self.tip_line = StrongBodyLabel("", self.title_block)
+        self.tip_line.setTextFormat(Qt.TextFormat.RichText)
+        self.tip_line.setObjectName("PawchiveTipLine")
+        title_block_layout.addWidget(self.title_label)
+        title_block_layout.addWidget(self.tip_line, 1)
 
-        self.bottom_bar = QFrame(self)
-        self.bottom_bar.setObjectName("PawchiveBottomBar")
-        bar_row = QHBoxLayout(self.bottom_bar)
-        bar_row.setContentsMargins(12, 0, 12, 0)
-        bar_row.setSpacing(4)
-        bar_row.setAlignment(Qt.AlignVCenter)
+        self.showTbBtn = ToggleToolButton(FIF.PEOPLE, self)
+        self.showTbBtn.setMinimumHeight(50)
+        self.showTbBtn.setMinimumWidth(50)
+        self.showTbBtn.setIconSize(QSize(20, 20))
+        self.showTbBtn.setToolTip(qtTrId("pawchive.author_db.table_title"))
+        self.showTbBtn.setChecked(True)
+        self.showTbBtn.clicked.connect(self._on_toggle_authors_view)
 
-        # 页面级入口不该是整页最重的按钮：透明命令按钮 + 32px，和内容区同一套节奏。
-        self.showTbBtn = TransparentPushButton(
-            FIF.BOOK_SHELF, qtTrId("pawchive.author_db.table_title"), self.bottom_bar
-        )
-        self.showTbBtn.setObjectName("PawchiveBottomAction")
-        self.showTbBtn.setFixedHeight(32)
-        self.showTbBtn.clicked.connect(self.show_pawchive_table)
-        self.extraFilterBtn = TransparentPushButton(
-            FIF.FILTER, qtTrId("pawchive.filter.title"), self.bottom_bar
-        )
-        self.extraFilterBtn.setObjectName("PawchiveBottomAction")
-        self.extraFilterBtn.setFixedHeight(32)
+        self.extraFilterBtn = ToolButton(FIF.FILTER, self)
+        self.extraFilterBtn.setMinimumHeight(50)
+        self.extraFilterBtn.setMinimumWidth(46)
+        self.extraFilterBtn.setIconSize(QSize(18, 18))
+        self.extraFilterBtn.setToolTip(qtTrId("pawchive.filter.title"))
         self.extraFilterBtn.clicked.connect(self.show_extra_filter)
+        self.filter_badge = CountBadge(parent=self, target=self.extraFilterBtn, division=2)
+        self.filter_badge.hide()
 
-        self.openBtn = ToolButton(FIF.FOLDER, self.bottom_bar)
-        self.openBtn.setFixedSize(32, 32)
+        self.sort_box = ComboBox(self)
+        self.sort_box.setObjectName("PawchiveGridSort")
+        self.sort_box.setFixedHeight(50)
+        self.sort_box.setMinimumWidth(104)
+        self.sort_box.addItems([
+            _tr_or("pawchive.grid.sort_newest", "Newest"),
+            _tr_or("pawchive.grid.sort_oldest", "Oldest"),
+        ])
+
+        zoom_group = QVBoxLayout()
+        zoom_group.setContentsMargins(2, 0, 2, 0)
+        zoom_group.setSpacing(0)
+        self.zoom_in_btn = ToolButton(QIcon(":/zoomin.svg"), self)
+        self.zoom_in_btn.setMaximumHeight(22)
+        self.zoom_out_btn = ToolButton(QIcon(":/zoomout.svg"), self)
+        self.zoom_out_btn.setMaximumHeight(22)
+        zoom_group.addWidget(self.zoom_in_btn)
+        zoom_group.addWidget(self.zoom_out_btn)
+
+        self.select_visible_btn = ToolButton(FIF.CHECKBOX, self)
+        self.select_visible_btn.setFixedSize(44, 50)
+        self.select_visible_btn.setIconSize(QSize(18, 18))
+        self.select_visible_btn.setToolTip(_tr_or("pawchive.grid.select_visible", "Select visible"))
+
+        self.openBtn = ToolButton(FIF.FOLDER, self)
+        self.openBtn.setMinimumHeight(50)
+        self.openBtn.setMinimumWidth(46)
+        self.openBtn.setIconSize(QSize(20, 20))
         self.openBtn.setToolTip(qtTrId("pawchive.open_dir.button"))
         self.openBtn.clicked.connect(self._open_save_dir)
         self._refresh_open_btn_hint()
 
-        # 页码导航：interface 全周期唯一一份（对齐 danbooru 单实例架构），
-        # tab 只供状态。没有作品 tab 时整组隐藏，不出现"第 1 页 + 两颗灰箭头"。
-        self._nav_divider = QFrame(self.bottom_bar)
-        self._nav_divider.setObjectName("PawchiveBottomDivider")
-        self._nav_divider.hide()
-        self.page_nav_holder = QWidget(self.bottom_bar)
-        self.page_nav_slot = QHBoxLayout(self.page_nav_holder)
-        self.page_nav_slot.setContentsMargins(0, 0, 0, 0)
-        self.page_nav_slot.setSpacing(0)
-        self.page_nav_holder.hide()
-        self.page_nav = PawchivePageNav(self.page_nav_holder)
-        self.page_nav_slot.addWidget(self.page_nav)
+        self.download_btn = PrimaryToolButton(FIF.DOWNLOAD, self)
+        self.download_btn.setObjectName("PawchiveGridDownload")
+        self.download_btn.setMinimumHeight(50)
+        self.download_btn.setMinimumWidth(80)
+        self.download_btn.setIconSize(QSize(20, 20))
+        self.download_btn.setToolTip(_tr_or("pawchive.grid.download_selected", "Download selected"))
+        self.download_btn.setDisabled(True)
+        self.batch_download_btn = self.download_btn
+        self.download_badge = CountBadge(parent=self, target=self.download_btn, division=2)
+        self.download_badge.hide()
+        # 批量下载有确定进度（完成数/总数）：双环变种，busy 时取代 download_btn 槽位。
+        self.download_ring_host = BusyRingHost.make(
+            self, self.download_btn, determinate=True, object_name="PawchiveDownloadRingHost"
+        )
+
+        title_row.addWidget(self.title_block, 1)
+        title_row.addWidget(self.showTbBtn)
+        title_row.addWidget(self.extraFilterBtn)
+        title_row.addWidget(self.sort_box)
+        title_row.addLayout(zoom_group)
+        title_row.addWidget(self.select_visible_btn)
+        title_row.addWidget(self.openBtn)
+        title_row.addWidget(self.download_btn)
+        title_row.addWidget(self.download_ring_host, 0, Qt.AlignVCenter)
+        self.main_layout.addLayout(title_row)
+
+        # ---- Row 2: Independent tab shell ----
+        self.pivot_shell = QFrame(self)
+        self.pivot_shell.setObjectName("PawchivePivotShell")
+        self.pivot_shell.setMinimumHeight(34)
+        pivot_shell_layout = QHBoxLayout(self.pivot_shell)
+        pivot_shell_layout.setContentsMargins(0, 0, 0, 0)
+        pivot_shell_layout.setSpacing(10)
+
+        self.normal_tabs_group = QFrame(self.pivot_shell)
+        self.normal_tabs_group.setObjectName("PawchiveNormalTabsGroup")
+        normal_group_layout = QHBoxLayout(self.normal_tabs_group)
+        normal_group_layout.setContentsMargins(8, 2, 8, 2)
+        normal_group_layout.setSpacing(6)
+
+        self.pivot_back_btn = TransparentToolButton(FIF.LEFT_ARROW, self.normal_tabs_group)
+        self.pivot_back_btn.setObjectName("PawchivePivotScrollButton")
+        self.pivot_back_btn.setFixedSize(18, 18)
+        self.pivot_back_btn.setIconSize(QSize(14, 14))
+        self.pivot_back_btn.clicked.connect(lambda: self._scroll_tabs(-1))
+
+        self.tab_strip = QFrame(self.normal_tabs_group)
+        self.tab_strip.setObjectName("PawchiveTabStrip")
+        strip_layout = QHBoxLayout(self.tab_strip)
+        strip_layout.setContentsMargins(0, 0, 0, 0)
+        strip_layout.setSpacing(0)
+
+        self.tab_bar = AccentTabBar(self.tab_strip)
+        self.tab_bar.setObjectName("PawchivePivotScrollArea")
+        self.tab_bar.view.setObjectName("PawchivePivotTabBarView")
+        self.tab_bar.setScrollable(True)
+        self.tab_bar.setTabMaximumWidth(200)
+        self.tab_bar.setTabMinimumWidth(96)
+        self.tab_bar.setTabShadowEnabled(False)
+        self.tab_bar.setAddButtonVisible(False)
+        self.tab_bar.setCloseButtonDisplayMode(TabCloseButtonDisplayMode.ON_HOVER)
+        self.tab_bar.enableTransparentBackground()
+        self.tab_bar.itemLayout.setContentsMargins(0, 5, 0, 5)
+        self.tab_bar.itemLayout.setSpacing(6)
+        self.tab_bar.setFixedHeight(40)
+        self.tab_strip.tab_bar = self.tab_bar
+        strip_layout.addWidget(self.tab_bar, 1)
+
+        self.pivot_forward_btn = TransparentToolButton(FIF.RIGHT_ARROW, self.normal_tabs_group)
+        self.pivot_forward_btn.setObjectName("PawchivePivotScrollButton")
+        self.pivot_forward_btn.setFixedSize(18, 18)
+        self.pivot_forward_btn.setIconSize(QSize(14, 14))
+        self.pivot_forward_btn.clicked.connect(lambda: self._scroll_tabs(1))
+
+        self.count_label = QLabel("0 / 0", self.normal_tabs_group)
+        self.count_label.setObjectName("PawchiveGridCount")
+        self.count_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.count_label.hide()
+
+        normal_group_layout.addWidget(self.pivot_back_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        normal_group_layout.addWidget(self.tab_strip, 1)
+        normal_group_layout.addWidget(self.pivot_forward_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        pivot_shell_layout.addWidget(self.normal_tabs_group, 1)
+        self.pivot_shell.hide()
+        self.main_layout.addWidget(self.pivot_shell)
+
+        tab_scroll_bar = self.tab_bar.horizontalScrollBar()
+        tab_scroll_bar.rangeChanged.connect(lambda *_args: self._sync_tab_scroll_controls())
+        tab_scroll_bar.valueChanged.connect(lambda *_args: self._sync_tab_scroll_controls())
+
+        # ---- Row 3: Content shell (Page 0 = L1 authors, Page 1 = L2 works) ----
+        self.content_shell = QFrame(self)
+        self.content_shell.setObjectName("PawchiveContentShell")
+        content_layout = QVBoxLayout(self.content_shell)
+        content_layout.setContentsMargins(12, 12, 12, 12)
+        content_layout.setSpacing(6)
+
+        self.content_stack = QStackedWidget(self.content_shell)
+        self.table_window = PawchiveTableView(PawchiveAuthorsDb(authors_db_path()), self)
+        self.table_inited = True
+        self.works_bar = PawchiveTabsBar(
+            self,
+            tab_bar=self.tab_bar,
+            toolbar_widgets={
+                "count_label": self.count_label,
+                "sort_box": self.sort_box,
+                "zoom_in_btn": self.zoom_in_btn,
+                "zoom_out_btn": self.zoom_out_btn,
+                "select_visible_btn": self.select_visible_btn,
+                "download_btn": self.download_btn,
+                "download_badge": self.download_badge,
+            },
+        )
+        self.works_bar.request_close.connect(self.works_bar.close_current)
+        self.works_bar.active_tab_changed.connect(self._on_works_active_tab_changed)
+        self.works_bar.tab_activated.connect(self._on_tab_bar_clicked)
+        self._install_tab_context_menu()
+
+        self.content_stack.addWidget(self.table_window)
+        self.content_stack.addWidget(self.works_bar)
+        self.content_stack.setCurrentWidget(self.table_window)
+        content_layout.addWidget(self.content_stack, 1)
+
+        self.page_nav = PawchivePageNav(self.content_shell)
         self.page_nav.page_requested.connect(self._on_page_nav_requested)
         self.page_nav.hide()
+        self.content_shell.installEventFilter(self)
 
-        bar_row.addWidget(self.showTbBtn)
-        bar_row.addWidget(self.extraFilterBtn)
-        bar_row.addStretch(1)
-        bar_row.addWidget(self.openBtn)
-        bar_row.addWidget(self._nav_divider)
-        bar_row.addWidget(self.page_nav_holder)
+        self.main_layout.addWidget(self.content_shell, 1)
+        self._apply_shell_theme()
+        self._update_filter_badge()
+        self._sync_tip_line()
+        self._place_page_nav()
 
-        self.main_layout.addStretch(1)
-        self.main_layout.addWidget(self.bottom_bar)
-        self.bottom_bar.setStyleSheet(build_bottom_bar_stylesheet())
-
-    def _apply_bottom_bar_theme(self, *_args) -> None:
-        """切主题时刷新底栏（页面级 QSS 只在构造时落一次，不订阅就会漂色）。"""
+    def _apply_shell_theme(self, *_args) -> None:
+        """Apply theme QSS to the Pawchive shell, tab strip and pagination control."""
+        builder = getattr(
+            pawchive_style,
+            "build_pawchive_shell_stylesheet",
+            pawchive_style.build_bottom_bar_stylesheet,
+        )
         try:
-            self.bottom_bar.setStyleSheet(build_bottom_bar_stylesheet())
-        except Exception:  # noqa: BLE001 - 主题文件缺失不该挡住页面
+            self.setStyleSheet(builder())
+        except Exception:  # noqa: BLE001 - missing theme section must not break page
             pass
+        if hasattr(self, "tab_bar"):
+            tokens = read_templated_qss_tokens(TAB_STRIP_QSS_PATH, current_tab_theme_name())
+            palette = pawchive_style.PawchiveUiPalette.current()
+            self.tab_bar.apply_palette(
+                text=pawchive_style.qcolor_from_css(palette.text),
+                accent=QColor(tokens["TAB_ACCENT"]),
+            )
         nav = getattr(self, "page_nav", None)
         if nav is not None:
             nav.apply_theme()
-
+            self._place_page_nav()
+        self._update_filter_badge()
+        self._sync_tip_line()
 
     def _pawchive_save_path(self) -> p.Path:
-        """保存目录：``conf.pawchive.sv_path`` 没设过 → 默认根目录。
-
-        与下载侧 ``PawchiveServiceConfig.from_conf`` 的口径一致（``or DEFAULT``），
-        所以"打开保存目录"打开的就是文件真正落地的地方。**绝不把 ``None`` 交给
-        ``Path()``**：默认配置里 ``pawchive`` 段只有 ``cookie``，从没选过目录时
-        ``.get('sv_path')`` 就是 ``None``，裸 ``Path(None)`` 会抛 ``TypeError``，
-        槽函数静默炸掉 → 用户看到的是"按钮点了没反应"。
-        """
         from core.script import conf as script_conf
 
         section = getattr(script_conf, "pawchive", None) or {}
         raw = str(section.get("sv_path") or "").strip()
         return p.Path(raw) if raw else p.Path(DEFAULT_PAWCHIVE_SAVE_PATH)
 
+    def _active_tab_save_dir(self) -> p.Path | None:
+        """L2 下当前作者 tab 的落盘目录 ``<save>/<作者名或id>_<service>``；不在 L2/目录不存在返回 None。"""
+        stack = getattr(self, "content_stack", None)
+        works_bar = self.works_bar
+        if stack is None or works_bar is None or stack.currentWidget() is not works_bar:
+            return None
+        tab = works_bar.active_tab()
+        if tab is None:
+            return None
+        author_name = str(getattr(tab, "author_name", "") or "").strip()
+        creator_id = str(getattr(tab, "creator_id", "") or "").strip()
+        service = str(getattr(tab, "service", "") or "").strip()
+        folder = author_name or creator_id
+        if not (folder and service):
+            return None
+        base_path = self._pawchive_save_path()
+        for name in dict.fromkeys((f"{folder}_{service}", sanitize_for_path(f"{folder}_{service}"))):
+            candidate = base_path / name
+            if candidate.is_dir():
+                return candidate
+        return None
+
+    def _resolved_open_save_dir(self) -> p.Path:
+        """openBtn 目标：当前作者目录优先，缺省回落到默认保存目录。"""
+        return self._active_tab_save_dir() or self._pawchive_save_path()
+
+    def _set_download_ring(self, busy: bool, *, done: int = 0, total: int = 0) -> None:
+        """批量下载环：busy 时 download_btn → 双环（底环=完成比例），徽标让位不盖在环上。"""
+        host = self.download_ring_host
+        self._download_ring_busy = bool(busy)
+        if busy:
+            self.download_badge.hide()
+            host.set_value(int(done * 100 / total) if total > 0 else 0)
+            host.set_busy(True)
+            return
+        host.set_busy(False)
+        host.set_value(0)
+        if self.works_bar is not None:
+            self.works_bar._sync_shared_toolbar()
+
+    def _enforce_ring_badge_hidden(self) -> None:
+        """环忙碌期间 L1/L2/tab 切换触发的工具栏同步会重新显示徽标，这里压回去。"""
+        if getattr(self, "_download_ring_busy", False):
+            self.download_badge.hide()
+
     def _refresh_open_btn_hint(self) -> None:
-        """tooltip 跟着配置走：用户改完存储路径切回本页，悬停看到的就是新路径。"""
         label = qtTrId("pawchive.open_dir.button")
         try:
-            self.openBtn.setToolTip(f"{label}\n{self._pawchive_save_path()}")
-        except Exception:  # noqa: BLE001 - 纯提示，取不到值不该影响按钮可用性
+            self.openBtn.setToolTip(f"{label}\n{self._resolved_open_save_dir()}")
+        except Exception:  # noqa: BLE001
             self.openBtn.setToolTip(label)
 
     def _open_save_dir(self) -> None:
-        """打开保存目录；**目录不存在就如实告知，绝不替用户造目录**。
-
-        保存路径由用户在 GUI 目录选择器里定，配置为空时回退的是 DEFAULT_PAWCHIVE_SAVE_PATH；
-        自动 mkdir 会凭空造一个用户从没选过的目录并掩盖"盘符没接/目录被删/配错"。
-
-        所以：不存在 → 明说路径 + 指路到设置页的目录选择器；存在 → 异步打开。
-        必须异步：curr_os.open_folder 在 Windows 走 os.startfile，会阻塞主线程数百毫秒。
-        """
-        path = self._pawchive_save_path()
+        path = self._resolved_open_save_dir()
         if not path.is_dir():
             InfoBar.warning(
-                title="", content=qtTrId("pawchive.open_save_dir.missing").format(path=str(path)),
-                orient=Qt.Horizontal, position=InfoBarPosition.TOP,
-                duration=6000, parent=self
+                title="",
+                content=qtTrId("pawchive.open_save_dir.missing").format(path=str(path)),
+                orient=Qt.Horizontal,
+                position=InfoBarPosition.TOP,
+                duration=6000,
+                parent=self,
             )
             return
         if self._table_task_mgr is None:
@@ -2068,7 +2607,6 @@ class PawchiveInterface(QFrame):
         )
 
     def _open_folder_sync(self, path) -> None:
-        """无任务管理器时（``parent is None``，仅探针/无宿主场景）的退化路径。"""
         try:
             curr_os.open_folder(path)
         except OSError as exc:
@@ -2076,64 +2614,29 @@ class PawchiveInterface(QFrame):
 
     def _on_open_dir_failed(self, error) -> None:
         InfoBar.error(
-            title="", content=qtTrId("pawchive.open_save_dir.failed").format(error=error),
-            orient=Qt.Horizontal, position=InfoBarPosition.TOP,
-            duration=5000, parent=self
+            title="",
+            content=qtTrId("pawchive.open_save_dir.failed").format(error=error),
+            orient=Qt.Horizontal,
+            position=InfoBarPosition.TOP,
+            duration=5000,
+            parent=self,
         )
 
     def show_extra_filter(self):
         CustomFlyout.make(
-            view=FilterView(self), target=self.extraFilterBtn, parent=self,
-            # PULL_UP = 浮窗整体落在按钮上侧、水平居中，自下而上滑入；
-            # 旧 SLIDE_LEFT 会跑到按钮左侧，过滤规则浮窗应贴着底栏按钮向上展开。
-            aniType=FlyoutAnimationType.PULL_UP
+            view=FilterView(self),
+            target=self.extraFilterBtn,
+            parent=self.window() or self,
+            aniType=FlyoutAnimationType.DROP_DOWN,
         )
 
     def show_pawchive_table(self):
-        if self.table_inited and self.table_window is not None:
-            self._present_table_window()
-            return
-
-        authors_db = PawchiveAuthorsDb(authors_db_path())
-
-        if self._table_task_mgr is None:
-            # 无宿主（探针场景）：没有线程池可用，只能同步走完。
-            if not authors_db.fts_ready():
-                authors_db.ensure_fts(force=True)
-            self._open_table_window(authors_db)
-            return
-
-        if self._table_task_mgr.is_task_running(_PAWCHIVE_FTS_TASK_ID):
-            return
-
-        self.showTbBtn.setDisabled(True)
-
-        # fts_ready() 也要进线程：它是一次 sqlite3.connect + 5 条查询，恰好卡在
-        # 点击→出窗之间。判定与建索引合并成一个任务：worker 里先判，合格就直接
-        # 返回，不合格才 ensure。
-        def _build_fts(_db: PawchiveAuthorsDb = authors_db):
-            if not _db.fts_ready():
-                _db.ensure_fts(force=True)
-            return _db
-
-        config = TaskConfig(
-            task_func=_build_fts,
-            success_callback=self._on_fts_ready,
-            error_callback=self._on_fts_failed,
-            tooltip_title=qtTrId("pawchive.author_db.preparing"),
-            tooltip_content=qtTrId("pawchive.author_db.building_index"),
-            show_success_info=False,
-            show_error_info=True,
-            tooltip_parent=self,
-        )
-        self._table_task_mgr.execute_task(_PAWCHIVE_FTS_TASK_ID, config)
-
-    def _on_fts_ready(self, authors_db: PawchiveAuthorsDb):
-        self.showTbBtn.setDisabled(False)
-        self._open_table_window(authors_db)
+        self._switch_to_l1()
+        if self.table_window is not None:
+            self.table_window.present()
+        self._ensure_fts_background()
 
     def _on_fts_failed(self, error_message: str):
-        self.showTbBtn.setDisabled(False)
         InfoBar.error(
             title="",
             content=qtTrId("pawchive.author_db.index_failed").format(error_message=error_message),
@@ -2142,18 +2645,3 @@ class PawchiveInterface(QFrame):
             duration=6000,
             parent=self,
         )
-
-    def _open_table_window(self, authors_db: PawchiveAuthorsDb):
-        self.table_window = PawchiveTableView(authors_db, self)
-        # 关窗唯一路径 = 类内 closeBtn.clicked → self.hide()。旧代码在这里又接了
-        # close + closed→hide：close 会走 closeEvent 落盘/取消任务，和"复用窗口"
-        # 语义冲突，且 hide 被调两次；删掉重复接线，只保留类内那一条。
-        self.table_inited = True
-        self._present_table_window()
-
-    def _present_table_window(self):
-        window_pos = self.parent_window.pos()
-        self.table_window.move(window_pos.x(), window_pos.y() + 10)
-        self.table_window.show()
-        self.table_window.raise_()
-        self.table_window.activateWindow()

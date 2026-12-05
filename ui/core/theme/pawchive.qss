@@ -1,9 +1,9 @@
 /* pawchive QSS template and theme tokens.
  *
  * 独立文件，不往 danbooru.qss 里塞段：`render_templated_qss_section` 按 section
- * 名取模板，两个站点共用必然同名冲突（05 §2.7 两条铁律）。
+ * 名取模板，两个站点共用必然同名冲突。
  *
- * 段名：card / post_group / grid_toolbar / page_nav / bottom_bar / viewer。
+ * 段名：shell / card / grid / toolbar / page_nav。
  * 令牌段名必须与 theme_mgr 的 "light" / "dark" 对齐（qss_template 按主题名取）。
  */
 
@@ -11,6 +11,11 @@
 CANVAS = #f5f5f4;
 SHELL = rgba(250, 250, 249, 0.98);
 SHELL_BORDER = rgba(39, 39, 42, 0.10);
+SECTION_BACKGROUND = rgba(245, 245, 244, 0.97);
+SECTION_BORDER = rgba(39, 39, 42, 0.08);
+GATE_SCRIM = rgba(245, 245, 244, 0.72);
+GATE_CARD_BG = rgba(255, 255, 255, 0.96);
+GATE_CARD_BORDER = rgba(39, 39, 42, 0.10);
 TEXT = rgba(9, 9, 11, 0.97);
 MUTED_TEXT = rgba(63, 63, 70, 0.74);
 CARD_BACKGROUND_IDLE = rgba(255, 255, 255, 0.99);
@@ -52,9 +57,12 @@ GROUP_BORDER = rgba(39, 39, 42, 0.08);
 GROUP_HEADER_TEXT = rgba(9, 9, 11, 0.97);
 GROUP_HEADER_MUTED = rgba(63, 63, 70, 0.74);
 GROUP_HIGHLIGHT = rgba(123, 90, 206, 0.22);
+GROUP_BADGE_TEXT = #ffffff;
 TOOLBAR_BACKGROUND = rgba(250, 250, 249, 0.98);
 TOOLBAR_BORDER = rgba(39, 39, 42, 0.10);
 TOOLBAR_MUTED = rgba(63, 63, 70, 0.74);
+PIVOT_BUTTON_HOVER = rgba(39, 39, 42, 0.07);
+PIVOT_BUTTON_PRESSED = rgba(39, 39, 42, 0.11);
 SELECTION_BORDER = rgba(24, 24, 27, 0.88);
 SELECTION_BACKGROUND = rgba(100, 181, 246, 0.18);
 PAGE_NAV_FAB_BG = rgba(250, 250, 249, 0.98);
@@ -68,6 +76,11 @@ PAGE_NAV_FAB_SHADOW = rgba(39, 39, 42, 0.10);
 CANVAS = #09090b;
 SHELL = rgba(18, 18, 20, 0.98);
 SHELL_BORDER = rgba(244, 244, 245, 0.10);
+SECTION_BACKGROUND = rgba(28, 28, 31, 0.96);
+SECTION_BORDER = rgba(244, 244, 245, 0.08);
+GATE_SCRIM = rgba(9, 9, 11, 0.72);
+GATE_CARD_BG = rgba(24, 24, 27, 0.96);
+GATE_CARD_BORDER = rgba(244, 244, 245, 0.10);
 TEXT = rgba(250, 250, 250, 0.97);
 MUTED_TEXT = rgba(212, 212, 216, 0.72);
 CARD_BACKGROUND_IDLE = rgba(24, 24, 27, 0.98);
@@ -109,9 +122,12 @@ GROUP_BORDER = rgba(244, 244, 245, 0.08);
 GROUP_HEADER_TEXT = rgba(250, 250, 250, 0.97);
 GROUP_HEADER_MUTED = rgba(212, 212, 216, 0.72);
 GROUP_HIGHLIGHT = rgba(160, 134, 232, 0.24);
+GROUP_BADGE_TEXT = #fafafa;
 TOOLBAR_BACKGROUND = rgba(18, 18, 20, 0.98);
 TOOLBAR_BORDER = rgba(244, 244, 245, 0.10);
 TOOLBAR_MUTED = rgba(212, 212, 216, 0.72);
+PIVOT_BUTTON_HOVER = rgba(244, 244, 245, 0.10);
+PIVOT_BUTTON_PRESSED = rgba(244, 244, 245, 0.14);
 SELECTION_BORDER = rgba(226, 232, 240, 0.92);
 SELECTION_BACKGROUND = rgba(61, 174, 255, 0.20);
 PAGE_NAV_FAB_BG = rgba(28, 28, 31, 0.96);
@@ -121,11 +137,90 @@ PAGE_NAV_FAB_HOVER_BORDER = rgba(200, 180, 186, 0.28);
 PAGE_NAV_FAB_SHADOW = rgba(0, 0, 0, 0.36);
 /* @endtokens */
 
+/* @section shell */
+PawchiveInterface {
+    background: ${CANVAS};
+    border: none;
+}
+QWidget#PawchiveTitleBlock {
+    background: ${SHELL};
+    border: 1px solid ${SHELL_BORDER};
+    border-radius: 12px;
+}
+QLabel#PawchiveTipLine {
+    color: ${TEXT};
+    background: transparent;
+}
+QFrame#PawchivePivotShell {
+    background: transparent;
+    border: none;
+}
+QFrame#PawchiveNormalTabsGroup {
+    background: ${SHELL};
+    border: 1px solid ${SHELL_BORDER};
+    border-radius: 12px;
+}
+QFrame#PawchiveTabStrip {
+    background: transparent;
+    border: none;
+}
+QWidget#PawchivePivotTabBarView {
+    background: transparent;
+}
+QAbstractScrollArea#PawchivePivotScrollArea {
+    background: transparent;
+    border: none;
+}
+TransparentToolButton#PawchivePivotScrollButton {
+    color: ${TEXT};
+    background: transparent;
+    border: none;
+    border-radius: 18px;
+}
+TransparentToolButton#PawchivePivotScrollButton:hover {
+    background: ${PIVOT_BUTTON_HOVER};
+}
+TransparentToolButton#PawchivePivotScrollButton:pressed {
+    background: ${PIVOT_BUTTON_PRESSED};
+}
+TransparentToolButton#PawchivePivotScrollButton:disabled {
+    color: ${MUTED_TEXT};
+    background: transparent;
+    border: none;
+}
+QLabel#PawchiveGridCount {
+    color: ${TOOLBAR_MUTED};
+    font-size: 12px;
+}
+QFrame#PawchiveContentShell {
+    background: ${SHELL};
+    border: 1px solid ${SHELL_BORDER};
+    border-radius: 12px;
+}
+QFrame#PawchiveSearchQueryGroup {
+    background: ${SECTION_BACKGROUND};
+    border: 1px solid ${SECTION_BORDER};
+    border-radius: 18px;
+}
+QWidget#PawchiveServiceChips {
+    background: transparent;
+}
+QWidget#PawchiveGateLayer {
+    background: ${GATE_SCRIM};
+    border: none;
+}
+QFrame#PawchiveGateCard {
+    background: ${GATE_CARD_BG};
+    border: 1px solid ${GATE_CARD_BORDER};
+    border-radius: 16px;
+}
+/* @endsection */
+
 /* @section card */
 PawchiveCardWidget {
     background: ${CARD_BACKGROUND};
     border: 1px solid ${CARD_BORDER};
-    border-radius: 18px;
+    border-radius: 20px;
 }
 PawchiveCardWidget:hover {
     border-color: ${CARD_HOVER_BORDER};
@@ -149,7 +244,7 @@ PawchiveCardWidget[selected="true"] QPushButton#PawchiveCardPreview {
 }
 QPushButton#PawchiveCardPreview {
     border: none;
-    border-radius: 14px;
+    border-radius: 16px;
     background: ${CARD_PREVIEW_BACKGROUND};
     color: ${TEXT};
     text-align: center;
@@ -162,17 +257,22 @@ QPushButton#PawchiveCardPreview[unsupported="true"] {
 }
 /* @endsection */
 
-/* @section post_group */
-QWidget#PawchivePostGroup {
-    background: transparent;
+/* @section grid */
+QFrame#PawchivePostGroupBox {
+    background: ${SECTION_BACKGROUND};
+    border: 1px solid ${SECTION_BORDER};
+    border-radius: 12px;
 }
 QWidget#PawchivePostGroupHeader {
-    background: ${GROUP_BACKGROUND};
-    border: 1px solid ${GROUP_BORDER};
-    border-radius: 10px;
+    background: transparent;
+    border: none;
+    border-radius: 8px;
 }
 QWidget#PawchivePostGroupHeader[highlight="true"] {
     background: ${GROUP_HIGHLIGHT};
+}
+QWidget#PawchivePostGroupBody {
+    background: transparent;
 }
 QLabel#PawchiveGroupTitle {
     color: ${GROUP_HEADER_TEXT};
@@ -181,89 +281,24 @@ QLabel#PawchiveGroupTitle {
 QLabel#PawchiveGroupMeta {
     color: ${GROUP_HEADER_MUTED};
 }
-QLabel#PawchiveGroupCount {
-    color: ${GROUP_HEADER_MUTED};
-}
-QCheckBox#PawchiveGroupCheck {
-    color: ${GROUP_HEADER_TEXT};
-}
-QCheckBox#PawchiveGroupCheck::indicator {
-    width: 14px;
-    height: 14px;
-    border: 1px solid ${GROUP_HEADER_MUTED};
-    border-radius: 3px;
-    background: transparent;
-}
-QCheckBox#PawchiveGroupCheck::indicator:checked {
-    background: ${CARD_SELECTION_BORDER};
-    border-color: ${CARD_SELECTION_BORDER};
-}
-QCheckBox#PawchiveGroupCheck::indicator:indeterminate {
-    background: ${CARD_SELECTION_BORDER};
-    border-color: ${CARD_SELECTION_BORDER};
-}
-QCheckBox#PawchiveGroupCheck::indicator:disabled {
-    border-color: ${GROUP_BORDER};
-    background: transparent;
-}
-/* 组右列：不可预览的下载资产（多选勾）。**不再自带背景/描边**：组内已经有
-   一张卡，第二层容器就是割裂感的来源。做成透明附注列，hover 用中性色。 */
 QListWidget#PawchiveAssetList {
     background: transparent;
     border: none;
-    padding: 0;
 }
-QListWidget#PawchiveAssetList::item {
-    color: ${GROUP_HEADER_TEXT};
-    padding: 4px 6px;
-    border-radius: 6px;
-}
-QListWidget#PawchiveAssetList::item:hover {
-    background: ${CARD_PREVIEW_BACKGROUND};
-}
-QListWidget#PawchiveAssetList::item:disabled {
-    color: ${GROUP_HEADER_MUTED};
-}
-QListWidget#PawchiveAssetList::indicator {
-    width: 14px;
-    height: 14px;
-    border: 1px solid ${GROUP_HEADER_MUTED};
-    border-radius: 3px;
+InfoBadge#PawchiveGroupCount,
+QLabel#PawchiveGroupCount {
+    color: ${GROUP_BADGE_TEXT};
     background: transparent;
+    font-weight: 600;
 }
-QListWidget#PawchiveAssetList::indicator:checked {
-    background: ${CARD_SELECTION_BORDER};
-    border-color: ${CARD_SELECTION_BORDER};
-}
-QListWidget#PawchiveAssetList::indicator:disabled {
-    border-color: ${GROUP_BORDER};
-    background: transparent;
-}
-/* @endsection */
-
-/* @section grid_toolbar */
-/* 网格工具栏是"内容上的工具行"，不是第二张卡：底栏已经贴边，再叠一张圆角卡
-   就是两条横条贴在一起（用户现场"一股割裂感"）。 */
 QFrame#PawchiveGridToolbar {
     background: transparent;
     border: none;
     border-radius: 0;
 }
-QLabel#PawchiveGridTitle {
-    color: ${TEXT};
-    font-weight: 600;
-}
 QLabel#PawchiveGridCount {
     color: ${TOOLBAR_MUTED};
     font-size: 12px;
-}
-QFrame#PawchiveToolbarDivider {
-    min-width: 1px;
-    max-width: 1px;
-    min-height: 18px;
-    max-height: 18px;
-    background: ${TOOLBAR_BORDER};
-    border: none;
 }
 QWidget#PawchiveGridContent {
     background: transparent;
@@ -276,18 +311,24 @@ QAbstractScrollArea#PawchiveGridScrollArea {
 
 /* @section page_nav */
 QFrame#PawchivePageNav {
-    background: transparent;
-    border: none;
+    background: ${PAGE_NAV_FAB_BG};
+    border: 1px solid ${PAGE_NAV_FAB_BORDER};
+    border-radius: 16px;
+    padding: 2px 6px;
+}
+QFrame#PawchivePageNav:hover {
+    border-color: ${PAGE_NAV_FAB_HOVER_BORDER};
 }
 QLabel#PawchivePageLabel {
-    color: ${TEXT};
+    color: ${PAGE_NAV_FAB_FG};
+    background: transparent;
     font-size: 12px;
     font-weight: 600;
-    min-width: 46px;
+    min-width: 34px;
 }
 /* @endsection */
 
-/* @section bottom_bar */
+/* @section toolbar */
 QFrame#PawchiveBottomBar {
     min-height: 44px;
     max-height: 44px;
@@ -295,20 +336,6 @@ QFrame#PawchiveBottomBar {
     border: none;
     border-top: 1px solid ${TOOLBAR_BORDER};
     border-radius: 0;
-}
-QPushButton#PawchiveBottomAction {
-    min-height: 32px;
-    max-height: 32px;
-    padding: 0 10px;
-    border: none;
-    border-radius: 6px;
-    background: transparent;
-    color: ${TOOLBAR_MUTED};
-    font-size: 12px;
-}
-QPushButton#PawchiveBottomAction:hover {
-    background: ${CARD_PREVIEW_BACKGROUND};
-    color: ${TEXT};
 }
 QFrame#PawchiveBottomDivider {
     min-width: 1px;

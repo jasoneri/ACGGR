@@ -16,7 +16,8 @@ TAB_SEPARATOR = #4a4a4a;
 
 /* @section strip */
 QFrame#WebTabStrip,
-QFrame#SettingTabStrip {
+QFrame#SettingTabStrip,
+QFrame#PawchiveTabStrip {
     background: ${TAB_TRACK};
     border: none;
     border-bottom: 1px solid ${TAB_SEPARATOR};

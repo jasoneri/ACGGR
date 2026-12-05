@@ -15,9 +15,10 @@ import typing as t
 
 from PySide6 import QtCore
 from PySide6.QtCore import QSignalBlocker, Qt, Signal, qtTrId
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QIcon, QIntValidator
 from PySide6.QtWidgets import (
     QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QSizePolicy,
@@ -32,6 +33,7 @@ from qfluentwidgets import (
     FlyoutAnimationManager,
     FlyoutAnimationType,
     FlyoutViewBase,
+    LineEdit,
     PrimaryToolButton,
     PushButton,
     TabCloseButtonDisplayMode,
@@ -56,6 +58,7 @@ from .style import (
     build_grid_stylesheet,
     build_page_nav_stylesheet,
     build_selection_colors,
+    qcolor_from_css,
 )
 
 #: 会话内缩放档（设计稿要求落 ``pawchive_cfg.grid_zoom_index``；该 ConfigItem 由
@@ -150,53 +153,107 @@ def save_zoom_index(index: int) -> None:
         pass
 
 
-class PawchivePageNav(QFrame):
-    """页码导航 FAB：``‹ 3 ›``。自持实现，样式在 pawchive.qss 的 page_nav 段。
+class _ClickablePageLabel(QLabel):
+    """Clickable page number label that triggers the jump flyout."""
 
-    2026-11-17 修正：中间那颗页码**不是按钮**（原来用 ``PushButton`` + 永久
-    ``setEnabled(False)``，三个控件在截图里全是灰的、看起来坏了）。页码只是状态，
-    用 ``QLabel``；``‹``/``›`` 用透明图标按钮，由 ``has_more_results`` 决定是否可点，
-    不再拿 ``total_pages is None`` 当作"永远有下一页"。
-    """
+    clicked = Signal()
+
+    def __init__(self, text: str = "1", parent=None):
+        super().__init__(text, parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.pos()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+
+class _PawchivePageJumpView(FlyoutViewBase):
+    """Lightweight page-number jump flyout."""
+
+    jump_submitted = Signal(int)
+    closed = Signal()
+
+    def __init__(self, current_page: int, parent=None):
+        super().__init__(parent)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(10, 8, 10, 8)
+        row.setSpacing(6)
+        self.page_edit = LineEdit(self)
+        self.page_edit.setFixedWidth(72)
+        self.page_edit.setValidator(QIntValidator(1, 999999, self.page_edit))
+        self.page_edit.setText(str(max(1, int(current_page))))
+        self.page_edit.selectAll()
+        self.page_edit.returnPressed.connect(self._submit)
+        self.jump_btn = PrimaryToolButton(FIF.RIGHT_ARROW, self)
+        self.jump_btn.setToolTip(qtTrId("danbooru.pagination.jump"))
+        self.jump_btn.clicked.connect(self._submit)
+        row.addWidget(self.page_edit)
+        row.addWidget(self.jump_btn)
+
+    def _submit(self):
+        raw = self.page_edit.text().strip()
+        if not raw:
+            return
+        try:
+            page = int(raw)
+        except ValueError:
+            return
+        if page < 1:
+            return
+        self.jump_submitted.emit(page)
+        self.closed.emit()
+
+
+class PawchivePageNav(QFrame):
+    """Pagination control (`‹ n ›`) with click-to-jump flyout."""
 
     page_requested = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("PawchivePageNav")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(6, 2, 6, 2)
         layout.setSpacing(2)
         self.prev_btn = TransparentToolButton(FIF.LEFT_ARROW, self)
-        self.prev_btn.setFixedSize(28, 28)
-        self.prev_btn.setIconSize(QtCore.QSize(14, 14))
+        self.prev_btn.setFixedSize(26, 26)
+        self.prev_btn.setIconSize(QtCore.QSize(13, 13))
         self.prev_btn.clicked.connect(lambda: self._jump(-1))
-        self.label = QLabel("1", self)
+        self.label = _ClickablePageLabel("1", self)
         self.label.setObjectName("PawchivePageLabel")
         self.label.setAlignment(Qt.AlignCenter)
-        self.label.setMinimumWidth(46)
+        self.label.setMinimumWidth(34)
+        self.label.setToolTip(qtTrId("danbooru.pagination.page"))
+        self.label.clicked.connect(self.open_jump_flyout)
         self.next_btn = TransparentToolButton(FIF.RIGHT_ARROW, self)
-        self.next_btn.setFixedSize(28, 28)
-        self.next_btn.setIconSize(QtCore.QSize(14, 14))
+        self.next_btn.setFixedSize(26, 26)
+        self.next_btn.setIconSize(QtCore.QSize(13, 13))
         self.next_btn.clicked.connect(lambda: self._jump(1))
         for widget in (self.prev_btn, self.label, self.next_btn):
             layout.addWidget(widget)
+        self._shadow = QGraphicsDropShadowEffect(self)
+        self._shadow.setBlurRadius(14)
+        self._shadow.setOffset(0, 2)
+        self.setGraphicsEffect(self._shadow)
         self._page = 1
         self._has_more = False
+        self._loading = False
+        self.apply_theme()
         self._sync()
         self.setVisible(False)
 
     def set_state(self, *, page: int, has_more: bool = False, loading: bool = False):
         self._page = max(1, int(page))
         self._has_more = bool(has_more)
-        self._sync(loading=loading)
+        self._loading = bool(loading)
+        self._sync(loading=self._loading)
 
     def _sync(self, loading: bool = False):
         self.label.setText(str(self._page))
-        self.prev_btn.setEnabled(self._page > 1)
-        # 懒加载下 has_more 可能不准：下一页永远可点，边界交给 _jump / 宿主。
-        self.next_btn.setEnabled(True)
-        # 只有一页且没有下一页时整组隐藏：不要出现"1 + 两颗灰箭头"这种坏控件。
+        self.prev_btn.setEnabled(self._page > 1 and not loading)
+        self.next_btn.setEnabled(bool(self._has_more) and not loading)
         self.setVisible(self._page > 1 or self._has_more or loading)
 
     def _jump(self, delta: int):
@@ -205,8 +262,28 @@ class PawchivePageNav(QFrame):
             return
         self.page_requested.emit(target)
 
+    def jump_to(self, page: int):
+        """Emit a direct page jump request for ``page >= 1``."""
+        target = int(page)
+        if target < 1:
+            return
+        self.page_requested.emit(target)
+
+    def open_jump_flyout(self):
+        """Open a compact page-jump flyout anchored to the page label."""
+        view = _PawchivePageJumpView(self._page, self)
+        view.jump_submitted.connect(self.jump_to)
+        host = self.window() or self
+        CustomFlyout.make(
+            view, self.label, host, aniType=FlyoutAnimationType.PULL_UP
+        )
+        view.page_edit.setFocus()
+
     def apply_theme(self):
-        self.setStyleSheet(build_page_nav_stylesheet())
+        palette = PawchiveUiPalette.current()
+        self.setStyleSheet(build_page_nav_stylesheet(palette))
+        if hasattr(self, "_shadow"):
+            self._shadow.setColor(qcolor_from_css(palette.page_nav_fab_shadow))
 
 
 class PawchiveSelectScopeView(FlyoutViewBase):
@@ -502,11 +579,12 @@ class PawchiveGridTab(QFrame):
                 body = value.strip()
                 break
         title = str(getattr(post, "title", "") or group.title or "")
+        muted = PawchiveUiPalette.current().muted_text
         parts: list[str] = []
         if title:
             parts.append(f"<h3 style='margin:0 0 4px 0;'>{_html.escape(title)}</h3>")
         parts.append(
-            "<p style='margin:0 0 6px 0; color:#8a8a8a;'>"
+            f"<p style='margin:0 0 6px 0; color:{muted};'>"
             + _html.escape(
                 _tr_or("pawchive.grid.post_meta", "{published} · {count}").format(
                     published=group.published or "-", count=group.count
@@ -524,15 +602,13 @@ class PawchiveGridTab(QFrame):
                 + "</p>"
             )
         if body:
-            # 正文是远端 HTML：QTextDocument 不执行脚本，但可能带 <style> 影响整篇；
-            # 只做最小清理，保留排版标签（用户要看到渲染后的 <p>，不是标签源码）。
             body_html = body
             if "<" not in body_html:
                 body_html = _html.escape(body_html).replace("\n", "<br>")
             parts.append(f"<div>{body_html}</div>")
         else:
             parts.append(
-                "<p style='color:#8a8a8a;'>"
+                f"<p style='color:{muted};'>"
                 + _html.escape(_tr_or("pawchive.post.no_content", "No text content"))
                 + "</p>"
             )
@@ -639,14 +715,9 @@ class PawchiveGridTab(QFrame):
         if index == self.zoom_index:
             return
         self.zoom_index = index
-        metrics = PAWCHIVE_CARD_METRICS[index]
-        self.grid.card_metrics = metrics
-        for card in self.grid.card_widgets.values():
-            card.apply_metrics(metrics, refresh_preview=False)
-        self.grid._refresh_grid_layout()
-        self.grid.preview_loader.set_edge(metrics.preview_edge)
-        self.grid._request_visible_previews()
+        self.grid.apply_zoom(index)
         save_zoom_index(index)
+        self.toolbar_state_changed.emit()
 
     # ---- 数据 ----
     def append_page(
@@ -722,66 +793,104 @@ class PawchiveGridTab(QFrame):
 
 
 class PawchiveTabsBar(QWidget):
-    """作者作品页的 tab 条：一个作者一个 ``PawchiveGridTab``。"""
+    """Author works tab host: owns ``PawchiveGridTab`` stack and shared toolbar bindings."""
 
     request_close = Signal()
-    #: 当前作品 tab 变了（None = 没有 tab）。宿主用它换底栏里的页码导航。
+    #: Emits active ``PawchiveGridTab`` (or ``None`` when no tab remains).
     active_tab_changed = Signal(object)
+    #: Emits tab index when user clicks an item in ``tab_bar`` (even if already selected).
+    tab_activated = Signal(int)
 
-    #: 与 danbooru 同一套中键防抖（浮窗中键关闭 + 网格中键关 tab 共用一个时间戳）：
-    #: 磨损中键一次点击弹成两次 release，第一次关掉浮窗后弹起的第二次落在网格上——
-    #: 不共享时间戳就会"关个图顺手把 tab 也关了"。时间戳跨 tab 共享（弹起的 release
-    #: 落在哪个 tab 取决于浮窗关闭后哪个 tab 变为当前，按 tab 存状态抓不住）。
     MIDDLE_CLICK_CLOSE_DEBOUNCE_MS = 400
-    #: 同一手势的重复 release 去重窗口（比 viewer 余波短）：避免把用户 200ms 内的
-    #: 两次**真实**点击也吞掉（那是"点了没反应"，另一种体感缺陷）。
     MIDDLE_CLICK_REPEAT_MS = 120
 
-    def __init__(self, parent=None):
+    def __init__(
+        self,
+        parent=None,
+        *,
+        tab_bar: t.Optional[AccentTabBar] = None,
+        toolbar_widgets: t.Optional[dict[str, t.Any]] = None,
+    ):
         super().__init__(parent)
         self.setObjectName("PawchiveTabsBar")
         self._tabs: dict[str, PawchiveGridTab] = {}
         self._last_middle_click_at: float = 0.0
-        #: 浮窗中键关闭的时刻（独立于 tab 关闭）：只用于挡弹起的第二次 release。
         self._viewer_close_at: float = 0.0
+        self._external_chrome = tab_bar is not None or toolbar_widgets is not None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
 
-        self.tab_strip = QFrame(self)
-        self.tab_strip.setObjectName("PawchiveTabStrip")
-        strip_layout = QHBoxLayout(self.tab_strip)
-        strip_layout.setContentsMargins(6, 2, 6, 2)
-        strip_layout.setSpacing(0)
-        self.tab_bar = AccentTabBar(self.tab_strip)
-        self.tab_bar.setScrollable(True)
-        self.tab_bar.setTabMaximumWidth(200)
-        self.tab_bar.setTabShadowEnabled(False)
-        self.tab_bar.setAddButtonVisible(False)
-        self.tab_bar.setCloseButtonDisplayMode(TabCloseButtonDisplayMode.ON_HOVER)
-        self.tab_bar.enableTransparentBackground()
-        self.tab_bar.itemLayout.setContentsMargins(0, 5, 0, 5)
-        self.tab_bar.itemLayout.setSpacing(6)
-        self.tab_strip.tab_bar = self.tab_bar
-        # tab 组吃掉工具条前的全部剩余宽度（绿区铺满、消掉中间那段蓝色空档）。
-        # **不加** addStretch：加了会与 tab_bar 的 stretch 对半分，蓝色空档就出现。
-        # 每个 tab 自身仍是固定宽（AccentTabBar setMinimum/MaximumWidth(200)），
-        # 变宽的只是逐条条容器。
-        strip_layout.addWidget(self.tab_bar, 1)
-        self._build_shared_toolbar(strip_layout)
-        layout.addWidget(self.tab_strip)
+        if tab_bar is None:
+            self.tab_strip: t.Optional[QFrame] = QFrame(self)
+            self.tab_strip.setObjectName("PawchiveTabStrip")
+            strip_layout = QHBoxLayout(self.tab_strip)
+            strip_layout.setContentsMargins(6, 2, 6, 2)
+            strip_layout.setSpacing(0)
+            self.tab_bar = AccentTabBar(self.tab_strip)
+            self.tab_bar.setScrollable(True)
+            self.tab_bar.setTabMaximumWidth(200)
+            self.tab_bar.setTabShadowEnabled(False)
+            self.tab_bar.setAddButtonVisible(False)
+            self.tab_bar.setCloseButtonDisplayMode(TabCloseButtonDisplayMode.ON_HOVER)
+            self.tab_bar.enableTransparentBackground()
+            self.tab_bar.itemLayout.setContentsMargins(0, 5, 0, 5)
+            self.tab_bar.itemLayout.setSpacing(6)
+            self.tab_strip.tab_bar = self.tab_bar
+            strip_layout.addWidget(self.tab_bar, 1)
+            if toolbar_widgets is None:
+                self._build_shared_toolbar(strip_layout)
+            else:
+                self.toolbar = None
+                self._bind_toolbar_widgets(toolbar_widgets)
+            layout.addWidget(self.tab_strip)
+        else:
+            self.tab_strip = None
+            self.tab_bar = tab_bar
+            if toolbar_widgets is None:
+                self.toolbar = QFrame(self)
+                self.toolbar.setObjectName("PawchiveGridToolbar")
+                tb_layout = QHBoxLayout(self.toolbar)
+                tb_layout.setContentsMargins(6, 2, 6, 2)
+                tb_layout.setSpacing(0)
+                tb_layout.addStretch(1)
+                self._build_shared_toolbar(tb_layout)
+                layout.addWidget(self.toolbar)
+            else:
+                self.toolbar = None
+                self._bind_toolbar_widgets(toolbar_widgets)
 
         self.stack = QStackedWidget(self)
         layout.addWidget(self.stack, 1)
 
-        self.tab_bar.currentChanged.connect(self.stack.setCurrentIndex)
-        self.tab_bar.currentChanged.connect(self._on_active_tab_changed)
+        self.tab_bar.currentChanged.connect(self._on_tab_bar_activated)
+        self.tab_bar.tabBarClicked.connect(self._on_tab_bar_activated)
         self.tab_bar.tabCloseRequested.connect(self._on_tab_close_requested)
         theme_mgr.subscribe(self._apply_theme)
         self.destroyed.connect(self._on_destroyed)
         self._apply_theme()
         self._sync_shared_toolbar()
+
+    def _bind_toolbar_widgets(self, widgets: dict[str, t.Any]) -> None:
+        self.count_label = widgets["count_label"]
+        self.sort_box = widgets["sort_box"]
+        self.zoom_in_btn = widgets["zoom_in_btn"]
+        self.zoom_out_btn = widgets["zoom_out_btn"]
+        self.select_visible_btn = widgets["select_visible_btn"]
+        self.download_btn = widgets["download_btn"]
+        self.download_badge = widgets["download_badge"]
+        self.sort_box.currentIndexChanged.connect(self._on_sort_changed)
+        self.zoom_in_btn.clicked.connect(self._on_zoom_in)
+        self.zoom_out_btn.clicked.connect(self._on_zoom_out)
+        self.select_visible_btn.clicked.connect(self._on_select_scope_clicked)
+        self.download_btn.clicked.connect(self._on_download_clicked)
+
+    def _on_tab_bar_activated(self, index: int) -> None:
+        if 0 <= index < self.stack.count():
+            self.stack.setCurrentIndex(index)
+            self._on_active_tab_changed(index)
+            self.tab_activated.emit(index)
 
     # ---- tab 管理 ----
     @staticmethod
@@ -790,16 +899,11 @@ class PawchiveTabsBar(QWidget):
 
     # ---- 共享工具栏（单例，作用于 active tab） ----
     def _build_shared_toolbar(self, strip_layout: QHBoxLayout) -> None:
-        """把计数/排序/缩放/选择/下载按钮组装进 tab_strip，与 tab_bar 同一行。
-
-        按钮组只有这一份；handler 全部作用于 ``self.active_tab()``。
-        """
-        self.toolbar = QFrame(self.tab_strip)
+        """Build the shared L2 toolbar widgets inside ``strip_layout``."""
+        self.toolbar = QFrame(self.tab_strip or self)
         self.toolbar.setObjectName("PawchiveGridToolbar")
         row = QHBoxLayout(self.toolbar)
         row.setContentsMargins(6, 2, 6, 2)
-        # 按钮组间距对齐 danbooru title_row 的 4px（上一轮只做了齐高，间距仍比
-        # danbooru 宽 2px，两站并排看会显得 pawchive 更松）。
         row.setSpacing(4)
 
         self.count_label = QLabel(self.toolbar)
@@ -849,24 +953,30 @@ class PawchiveTabsBar(QWidget):
         row.addWidget(self.download_btn)
         strip_layout.addWidget(self.toolbar)
 
-        # CountBadge parent 挂 tab_strip：锚点按 download_btn 坐标算、parent 决定
-        # 坐标系；挂 toolbar 上 y 恒为负会被裁掉上沿。division=2 = 骑在右上角。
         self.download_badge = CountBadge(
-            parent=self.tab_strip, target=self.download_btn, division=2
+            parent=self.tab_strip or self, target=self.download_btn, division=2
         )
         self.download_badge.hide()
 
     def _sync_shared_toolbar(self) -> None:
-        """按 active tab 状态刷新单例工具栏；无 active tab 时整组禁用。"""
+        """Sync shared L2 toolbar controls with the active tab."""
         tab = self.active_tab()
-        enabled = tab is not None
+        host_in_l2 = True
+        parent_iface = self.parent()
+        if hasattr(parent_iface, "is_l2_active"):
+            host_in_l2 = bool(parent_iface.is_l2_active())
+        enabled = tab is not None and host_in_l2
         for widget in (
-            self.count_label, self.sort_box, self.zoom_in_btn, self.zoom_out_btn,
-            self.select_visible_btn, self.download_btn,
+            self.count_label, self.sort_box, self.select_visible_btn,
         ):
             widget.setEnabled(enabled)
-        if tab is None:
-            self.count_label.setText("0 / 0")
+        if tab is None or not host_in_l2:
+            if tab is None:
+                self.count_label.setText("0 / 0")
+            else:
+                self.count_label.setText(tab.count_text())
+            self.zoom_in_btn.setEnabled(False)
+            self.zoom_out_btn.setEnabled(False)
             self.download_btn.setDisabled(True)
             self.download_btn.setToolTip("")
             self.sync_download_badge(None)
@@ -874,6 +984,8 @@ class PawchiveTabsBar(QWidget):
         self.count_label.setText(tab.count_text())
         with QSignalBlocker(self.sort_box):
             self.sort_box.setCurrentIndex(0 if tab._sort_desc else 1)
+        self.zoom_in_btn.setEnabled(tab.zoom_index < len(PAWCHIVE_CARD_METRICS) - 1)
+        self.zoom_out_btn.setEnabled(tab.zoom_index > 0)
         self.download_btn.setDisabled(tab.selected_download_count() == 0)
         self.download_btn.setToolTip(tab.download_tool_tip())
         self.sync_download_badge(tab)
@@ -1041,6 +1153,15 @@ class PawchiveTabsBar(QWidget):
         self._last_middle_click_at = now
         self._on_tab_close_requested(index)
 
+    def close_by_key(self, key: str) -> None:
+        """Close the tab identified by ``routeKey`` without middle-click debounce."""
+        tab = self._tabs.get(key)
+        if tab is None:
+            return
+        index = self.stack.indexOf(tab)
+        if index >= 0:
+            self._on_tab_close_requested(index)
+
     def _on_tab_close_requested(self, index: int):
         widget = self.stack.widget(index)
         if not isinstance(widget, PawchiveGridTab):
@@ -1053,8 +1174,6 @@ class PawchiveTabsBar(QWidget):
         self.tab_bar.removeTab(index)
         self.stack.removeWidget(widget)
         widget.deleteLater()
-        # removeTab 只在"关的是当前项"时补 emit；非当前项关闭后索引会平移，
-        # 这里显式把 stack/activity 对齐到 bar 现档，避免越界或错页。
         if self.stack.count() > 0:
             self._select_index(self.tab_bar.currentIndex())
         else:
@@ -1063,9 +1182,11 @@ class PawchiveTabsBar(QWidget):
 
     # ---- 主题 ----
     def _apply_theme(self, *_args):
-        apply_tab_strip_style(self.tab_strip)
-        toolbar_css = build_grid_stylesheet(PawchiveUiPalette.current())
-        self.toolbar.setStyleSheet(toolbar_css)
+        if self.tab_strip is not None:
+            apply_tab_strip_style(self.tab_strip)
+        if self.toolbar is not None:
+            toolbar_css = build_grid_stylesheet(PawchiveUiPalette.current())
+            self.toolbar.setStyleSheet(toolbar_css)
         for tab in self._tabs.values():
             tab.apply_theme()
 

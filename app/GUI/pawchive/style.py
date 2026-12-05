@@ -1,13 +1,9 @@
 """pawchive 主题层（P1）。
 
 机制同 app/GUI/danbooru/style.py（qss_template 渲染 + theme_mgr 主题名），但不共用文件：
-ui/core/theme/pawchive.qss 独立，避免 section 同名冲突（05 §2.7 两条铁律）。
+ui/core/theme/pawchive.qss 独立，避免 section 同名冲突。
 
 依赖纪律：只依赖 PySide6 + ui.core.theme，不 import app.GUI.danbooru.*。
-
-与 danbooru 的差异：PawchiveCardMetrics 没有 preview_base_height / preview_max_height
-（一格一图 + 正方形占位，预览边长只由 width 推出来，preview_edge = width - 20）。
-三档 148 / 228 / 308 → 边长 128 / 208 / 288。
 """
 
 import re
@@ -23,11 +19,15 @@ from ui.core.theme.qss_template import (
 )
 
 CARD_WIDTH_BASE = 228
+CARD_PREVIEW_BASE_HEIGHT = 168
 CARD_PREVIEW_WIDTH_PADDING = 20
-PAWCHIVE_GRID_WIDTHS = (148, 228, 308)
-DEFAULT_PAWCHIVE_ZOOM_INDEX = 1  # 228 档
+CARD_BORDER_RADIUS = 20
+CARD_PREVIEW_RADIUS = 16
+PAWCHIVE_GRID_WIDTHS = (148, 188, 228, 268, 308, 348, 388, 428, 468)
+DEFAULT_PAWCHIVE_ZOOM_INDEX = 2  # 228 档
 
 _PAWCHIVE_QSS_PATH = ori_path.joinpath("ui/core/theme/pawchive.qss")
+_RESOLVED_QSS_PATH = _PAWCHIVE_QSS_PATH.resolve()
 
 _RGB_COLOR_RE = re.compile(
     r"(?P<fn>rgb|rgba)\(\s*(?P<r>\d{1,3})\s*,\s*(?P<g>\d{1,3})\s*,\s*(?P<b>\d{1,3})"
@@ -35,34 +35,90 @@ _RGB_COLOR_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: 会话级 QSS 产物缓存（键 = 主题名；返回共享只读对象）。
+_qss_tokens_cache: dict[str, dict[str, str]] = {}
+_palette_cache: dict[str, "PawchiveUiPalette"] = {}
+_card_theme_cache: dict[tuple[str, bool], "PawchiveCardTheme"] = {}
+_card_stylesheet_cache: dict[tuple[str, bool], str] = {}
+_grid_stylesheet_cache: dict[str, str] = {}
+_shell_stylesheet_cache: dict[str, str] = {}
+_section_stylesheet_cache: dict[tuple[str, str], str] = {}
+
 
 @dataclass(frozen=True, slots=True)
 class PawchiveCardMetrics:
-    """卡片度量：正方形预览，边长只由 ``width`` 决定。"""
+    """卡片度量：预览边长来自缩放档，默认圆角对齐 Danbooru（20/16）。"""
 
     width: int
+    card_width: int = 0
+    card_height: int = 0
+    border_radius: int = CARD_BORDER_RADIUS
+    preview_radius: int = CARD_PREVIEW_RADIUS
 
     @property
     def preview_edge(self) -> int:
-        return max(1, self.width - CARD_PREVIEW_WIDTH_PADDING)
+        return max(1, self.width)
 
 
-PAWCHIVE_CARD_METRICS = tuple(PawchiveCardMetrics(w) for w in PAWCHIVE_GRID_WIDTHS)
+def _build_card_metrics(edge: int) -> PawchiveCardMetrics:
+    scale = edge / CARD_WIDTH_BASE
+    margin = 8
+    return PawchiveCardMetrics(
+        width=edge,
+        card_width=edge + margin,
+        card_height=max(1, int(round(CARD_PREVIEW_BASE_HEIGHT * scale)) + margin),
+        border_radius=CARD_BORDER_RADIUS,
+        preview_radius=CARD_PREVIEW_RADIUS,
+    )
+
+
+PAWCHIVE_CARD_METRICS = tuple(_build_card_metrics(w) for w in PAWCHIVE_GRID_WIDTHS)
 DEFAULT_PAWCHIVE_CARD_METRICS = PAWCHIVE_CARD_METRICS[DEFAULT_PAWCHIVE_ZOOM_INDEX]
 
 
+def clamp_pawchive_zoom_index(index: object) -> int:
+    """将缩放索引安全夹紧到有效档位范围，防止旧配置越界。"""
+    try:
+        value = int(index)
+    except (TypeError, ValueError):
+        value = DEFAULT_PAWCHIVE_ZOOM_INDEX
+    return max(0, min(len(PAWCHIVE_CARD_METRICS) - 1, value))
+
+
+def _normalize_theme_name(theme: object = None) -> str:
+    if theme is None:
+        return "dark" if theme_mgr.get_theme() == CustTheme.DARK else "light"
+    if theme == CustTheme.DARK:
+        return "dark"
+    if theme == CustTheme.LIGHT:
+        return "light"
+    name = str(theme).strip().lower()
+    return "dark" if name == "dark" else "light"
+
+
 def _current_theme_name() -> str:
-    return "dark" if theme_mgr.get_theme() == CustTheme.DARK else "light"
+    return _normalize_theme_name(None)
 
 
-def get_pawchive_qss_tokens() -> dict[str, str]:
-    return read_templated_qss_tokens(_PAWCHIVE_QSS_PATH, _current_theme_name())
+def get_pawchive_qss_tokens(theme: object = None) -> dict[str, str]:
+    theme_name = _normalize_theme_name(theme)
+    cached = _qss_tokens_cache.get(theme_name)
+    if cached is None:
+        cached = read_templated_qss_tokens(_RESOLVED_QSS_PATH, theme_name)
+        _qss_tokens_cache[theme_name] = cached
+    return cached
 
 
-def _render_qss_section(name: str, **overrides: str) -> str:
-    return render_templated_qss_section(
-        _PAWCHIVE_QSS_PATH, _current_theme_name(), name, **overrides
-    )
+def _render_qss_section(name: str, *, theme: object = None, **overrides: str) -> str:
+    theme_name = _normalize_theme_name(theme)
+    cache_key = (theme_name, name)
+    if not overrides:
+        cached = _section_stylesheet_cache.get(cache_key)
+        if cached is None:
+            cached = render_templated_qss_section(_RESOLVED_QSS_PATH, theme_name, name)
+            _section_stylesheet_cache[cache_key] = cached
+        return cached
+    return render_templated_qss_section(_RESOLVED_QSS_PATH, theme_name, name, **overrides)
 
 
 def qcolor_from_css(color: str) -> QtGui.QColor:
@@ -105,6 +161,7 @@ class PawchiveUiPalette:
     group_background: str
     group_border: str
     group_highlight: str
+    group_badge_text: str
     toolbar_background: str
     toolbar_border: str
     selection_border: str
@@ -117,8 +174,12 @@ class PawchiveUiPalette:
 
     @classmethod
     def current(cls) -> "PawchiveUiPalette":
-        tokens = get_pawchive_qss_tokens()
-        return cls(
+        theme_name = _current_theme_name()
+        cached = _palette_cache.get(theme_name)
+        if cached is not None:
+            return cached
+        tokens = get_pawchive_qss_tokens(theme_name)
+        cached = cls(
             canvas=tokens["CANVAS"],
             shell=tokens["SHELL"],
             shell_border=tokens["SHELL_BORDER"],
@@ -133,6 +194,7 @@ class PawchiveUiPalette:
             group_background=tokens["GROUP_BACKGROUND"],
             group_border=tokens["GROUP_BORDER"],
             group_highlight=tokens["GROUP_HIGHLIGHT"],
+            group_badge_text=tokens["GROUP_BADGE_TEXT"],
             toolbar_background=tokens["TOOLBAR_BACKGROUND"],
             toolbar_border=tokens["TOOLBAR_BORDER"],
             selection_border=tokens["SELECTION_BORDER"],
@@ -143,6 +205,8 @@ class PawchiveUiPalette:
             page_nav_fab_hover_border=tokens["PAGE_NAV_FAB_HOVER_BORDER"],
             page_nav_fab_shadow=tokens["PAGE_NAV_FAB_SHADOW"],
         )
+        _palette_cache[theme_name] = cached
+        return cached
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,8 +234,13 @@ class PawchiveCardTheme:
 
 
 def get_pawchive_card_theme(already_downloaded: bool) -> PawchiveCardTheme:
-    tokens = get_pawchive_qss_tokens()
-    return PawchiveCardTheme(
+    theme_name = _current_theme_name()
+    cache_key = (theme_name, bool(already_downloaded))
+    cached = _card_theme_cache.get(cache_key)
+    if cached is not None:
+        return cached
+    tokens = get_pawchive_qss_tokens(theme_name)
+    card_theme = PawchiveCardTheme(
         background=(
             tokens["CARD_BACKGROUND_DOWNLOADED"]
             if already_downloaded
@@ -207,25 +276,41 @@ def get_pawchive_card_theme(already_downloaded: bool) -> PawchiveCardTheme:
         progress_arc=tokens["CARD_PROGRESS_ARC"],
         progress_failed=tokens["CARD_PROGRESS_FAILED"],
     )
+    _card_theme_cache[cache_key] = card_theme
+    return card_theme
 
 
 def build_card_stylesheet(
-    palette: PawchiveUiPalette, already_downloaded: bool
+    palette: PawchiveUiPalette | None, already_downloaded: bool
 ) -> str:
     _ = palette
+    theme_name = _current_theme_name()
+    cache_key = (theme_name, bool(already_downloaded))
+    cached = _card_stylesheet_cache.get(cache_key)
+    if cached is not None:
+        return cached
     card_theme = get_pawchive_card_theme(already_downloaded)
-    return _render_qss_section(
+    cached = _render_qss_section(
         "card",
+        theme=theme_name,
         CARD_BACKGROUND=card_theme.background,
         CARD_BORDER=card_theme.border,
         CARD_HOVER_BORDER=card_theme.hover_border,
     )
+    _card_stylesheet_cache[cache_key] = cached
+    return cached
 
 
-def build_grid_stylesheet(palette: PawchiveUiPalette) -> str:
-    """组头 + 工具栏 + 空/错误/加载三态条（两个 section 拼一段）。"""
+def build_grid_stylesheet(palette: PawchiveUiPalette | None = None) -> str:
+    """分组容器 + 网格工具栏 + 滚动区样式（按主题缓存）。"""
     _ = palette
-    return "\n".join((_render_qss_section("post_group"), _render_qss_section("grid_toolbar")))
+    theme_name = _current_theme_name()
+    cached = _grid_stylesheet_cache.get(theme_name)
+    if cached is not None:
+        return cached
+    cached = _render_qss_section("grid", theme=theme_name)
+    _grid_stylesheet_cache[theme_name] = cached
+    return cached
 
 
 def build_selection_stylesheet(palette: PawchiveUiPalette) -> str:
@@ -246,26 +331,46 @@ def build_page_nav_stylesheet(palette: PawchiveUiPalette | None = None) -> str:
     return _render_qss_section("page_nav")
 
 
-def build_bottom_bar_stylesheet(palette: PawchiveUiPalette | None = None) -> str:
-    """页面贴底操作条（作者表格 / 过滤规则 / 打开目录 / 页码）。"""
+def build_pawchive_shell_stylesheet(theme: object = None) -> str:
+    """L1 外壳与底栏操作条组合样式（按主题缓存）。"""
+    theme_name = _normalize_theme_name(theme)
+    cached = _shell_stylesheet_cache.get(theme_name)
+    if cached is not None:
+        return cached
+    cached = "\n".join(
+        (
+            _render_qss_section("shell", theme=theme_name),
+            _render_qss_section("toolbar", theme=theme_name),
+        )
+    )
+    _shell_stylesheet_cache[theme_name] = cached
+    return cached
+
+
+def build_pawchive_bottom_bar_stylesheet(theme: object = None) -> str:
+    """兼容入口：返回 L1 外壳 + 底栏组合样式。"""
+    return build_pawchive_shell_stylesheet(theme)
+
+
+def build_bottom_bar_stylesheet(
+    palette: PawchiveUiPalette | None = None, *, theme: object = None
+) -> str:
+    """页面贴底操作条样式（兼容既有的零参调用）。"""
     _ = palette
-    return _render_qss_section("bottom_bar")
+    return build_pawchive_shell_stylesheet(theme)
 
 
 def build_viewer_stylesheet() -> str:
-    """浮窗样式：**共享 chrome**（danbooru / pawchive 同一份）。
-
-    pawchive 不再自带 viewer 颜色：各站点只保留自己的内容段（tag chips / meta 列），
-    frame / 图片面 / 提示 / 视频面 / 顶栏全部来自 ui/core/theme/viewer.qss。
-
-    不设站点兜底样式（R4：站点不写壳层样式）。chrome 渲染失败时由共享层负责降级。
-    """
+    """浮窗样式：**共享 chrome**（danbooru / pawchive 同一份）。"""
     from app.GUI.viewer import build_viewer_chrome_stylesheet
 
     return build_viewer_chrome_stylesheet()
 
 
 __all__ = [
+    "CARD_BORDER_RADIUS",
+    "CARD_PREVIEW_BASE_HEIGHT",
+    "CARD_PREVIEW_RADIUS",
     "CARD_PREVIEW_WIDTH_PADDING",
     "CARD_WIDTH_BASE",
     "DEFAULT_PAWCHIVE_CARD_METRICS",
@@ -279,9 +384,12 @@ __all__ = [
     "build_card_stylesheet",
     "build_grid_stylesheet",
     "build_page_nav_stylesheet",
+    "build_pawchive_bottom_bar_stylesheet",
+    "build_pawchive_shell_stylesheet",
     "build_selection_colors",
-    "build_viewer_stylesheet",
     "build_selection_stylesheet",
+    "build_viewer_stylesheet",
+    "clamp_pawchive_zoom_index",
     "get_pawchive_card_theme",
     "get_pawchive_qss_tokens",
     "qcolor_from_css",

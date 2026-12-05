@@ -49,12 +49,16 @@ _CARD_CONTENT_MARGIN = 4
 _ASPECT_MIN = 0.55
 _ASPECT_MAX = 1.85
 _CARD_PREVIEW_BORDER_INSET = 1
-_CARD_PREVIEW_RADIUS = 14.0
+_CARD_PREVIEW_RADIUS = 16.0
 _VIDEO_BADGE_H_PADDING = 6
 _VIDEO_BADGE_V_PADDING = 3
 _VIDEO_BADGE_RADIUS = 6.0
 _VIDEO_BADGE_MARGIN = 8
 _VIDEO_PLAY_TRIANGLE_SIZE = 5
+_ANIMATED_DOT_DIAMETER = 6
+_ANIMATED_FILE_EXTS = frozenset({"gif", "webp", "apng"})
+_VIDEO_FILE_EXTS = frozenset({"mp4", "webm", "m4v", "mov"})
+_STATIC_IMAGE_EXTS = frozenset({"jpg", "jpeg", "png", "bmp"})
 _RING_DIAMETER = 30
 _RING_STROKE = 2.5
 _RING_MARGIN = 8
@@ -497,6 +501,8 @@ class PawchiveCardWidget(QFrame):
         self._apply_checkbox_availability()
         self._position_overlay_widgets()
         self._sync_selection_state(self.checkbox.isChecked())
+        if self._is_video_card():
+            self._apply_preview_icon()
 
     def key(self):
         """``CardKey = (post_id, attachment_path)``，两段皆 str。"""
@@ -561,7 +567,7 @@ class PawchiveCardWidget(QFrame):
         self._sync_geometry()
         self._position_overlay_widgets()
         self._sync_preview_movie_scale()
-        if refresh_preview and not self._preview_pixmap.isNull():
+        if refresh_preview and self._has_rendered_preview():
             self._apply_preview_icon()
         self.updateGeometry()
 
@@ -587,7 +593,7 @@ class PawchiveCardWidget(QFrame):
         )
         self.checkbox.apply_theme()
         self._sync_preview_glow()
-        if not self._preview_pixmap.isNull():
+        if self._has_rendered_preview():
             self._apply_preview_icon()
         if self._ring is not None:
             self._ring.update()
@@ -607,7 +613,7 @@ class PawchiveCardWidget(QFrame):
         self.style().unpolish(self)
         self.style().polish(self)
         self._sync_preview_glow()
-        if not self._preview_pixmap.isNull():
+        if self._has_rendered_preview():
             self._apply_preview_icon()
         self.update()
 
@@ -636,7 +642,7 @@ class PawchiveCardWidget(QFrame):
             self.checkbox.blockSignals(False)
         self._apply_checkbox_availability()
         self.apply_theme()
-        if not self._preview_pixmap.isNull():
+        if self._has_rendered_preview():
             self._apply_preview_icon()
         self._sync_selection_state(self.checkbox.isChecked())
 
@@ -825,9 +831,66 @@ class PawchiveCardWidget(QFrame):
             return ""
         return self._default_preview_text()
 
+    def _is_video_card(self) -> bool:
+        if getattr(self.post, "uses_viewer_video", False):
+            return True
+        badge = self._badge_spec()
+        return badge is not None and badge[1] == "video"
+
+    def _has_rendered_preview(self) -> bool:
+        return (not self._preview_pixmap.isNull()) or self._is_video_card()
+
+    def _build_video_placeholder_pixmap(self, target_size: QtCore.QSize) -> QPixmap:
+        """Render themed play-glyph placeholder + bottom-right badge for coverless videos."""
+        w = max(1, target_size.width())
+        h = max(1, target_size.height())
+        image = QtGui.QImage(w, h, QtGui.QImage.Format_ARGB32_Premultiplied)
+        palette = PawchiveUiPalette.current()
+        bg = qcolor_from_css(palette.preview)
+        if not bg.isValid() or bg.alpha() == 0:
+            bg = QtGui.QColor(36, 36, 42, 255)
+        image.fill(bg)
+        painter = QtGui.QPainter(image)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        circle_d = max(28, min(52, int(min(w, h) * 0.28)))
+        cx = w / 2.0
+        cy = h / 2.0
+        circle_bg = qcolor_from_css(self._card_theme.video_badge_bg)
+        if not circle_bg.isValid():
+            circle_bg = QtGui.QColor(0, 0, 0, 150)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(circle_bg)
+        painter.drawEllipse(QtCore.QPointF(cx, cy), circle_d / 2.0, circle_d / 2.0)
+        tri_color = qcolor_from_css(self._card_theme.video_badge_text)
+        if not tri_color.isValid():
+            tri_color = QtGui.QColor(255, 255, 255, 235)
+        tri_r = circle_d * 0.22
+        offset_x = tri_r * 0.18
+        tri = QtGui.QPolygonF([
+            QtCore.QPointF(cx - tri_r * 0.8 + offset_x, cy - tri_r),
+            QtCore.QPointF(cx + tri_r * 1.1 + offset_x, cy),
+            QtCore.QPointF(cx - tri_r * 0.8 + offset_x, cy + tri_r),
+        ])
+        painter.setBrush(tri_color)
+        painter.drawPolygon(tri)
+        painter.end()
+        preview = QPixmap.fromImage(image)
+        if self.already_downloaded:
+            preview = self._apply_downloaded_preview_effect(preview)
+        if self._is_selected():
+            preview = self._apply_selection_overlay(preview, self._card_theme)
+        badge = self._badge_spec()
+        if badge is not None:
+            preview = self._apply_type_badge(
+                preview, self._card_theme, badge[0], kind=badge[1]
+            )
+        return preview
+
     def _build_preview_icon(self) -> QPixmap:
         target_size = self._preview_target_size()
         if self._preview_pixmap.isNull():
+            if self._is_video_card():
+                return self._build_video_placeholder_pixmap(target_size)
             return QPixmap()
         scaled = self._preview_pixmap.scaled(
             target_size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
@@ -841,11 +904,28 @@ class PawchiveCardWidget(QFrame):
             preview = self._apply_downloaded_preview_effect(preview)
         if self._is_selected():
             preview = self._apply_selection_overlay(preview, self._card_theme)
-        if self.post.uses_viewer_video:
-            preview = self._apply_video_badge(
-                preview, self._card_theme, self.post.viewer_video_media_ext
+        badge = self._badge_spec()
+        if badge is not None:
+            preview = self._apply_type_badge(
+                preview, self._card_theme, badge[0], kind=badge[1]
             )
         return preview
+
+    def _badge_spec(self) -> t.Optional[tuple[str, str]]:
+        """返回右下角格式徽章 ``(label, kind)``；普通静态图返回 ``None``。"""
+        if self.post.uses_viewer_video:
+            ext = str(self.post.viewer_video_media_ext or "").strip().lower().lstrip(".")
+            return ((ext.upper() or "VIDEO"), "video")
+        ext = str(getattr(self.post, "file_ext", "") or "").strip().lower().lstrip(".")
+        if not ext:
+            return None
+        if ext in _VIDEO_FILE_EXTS:
+            return (ext.upper(), "video")
+        if ext in _ANIMATED_FILE_EXTS:
+            return (ext.upper(), "animated")
+        if getattr(self.post, "is_archive", False) or ext not in _STATIC_IMAGE_EXTS:
+            return (ext.upper(), "other")
+        return None
 
     def _apply_preview_icon(self):
         preview = self._build_preview_icon()
@@ -858,14 +938,18 @@ class PawchiveCardWidget(QFrame):
         return self._default_preview_text()
 
     def refresh_preview_icon(self):
-        if not self._preview_pixmap.isNull():
+        if self._has_rendered_preview():
             self._apply_preview_icon()
 
     def set_failed(self, failed: bool):
-        """缩略图加载失败：占位文案，尺寸不变（正方形占位不塌）。"""
+        """缩略图加载失败：图片给占位文案，视频给带右下徽章的视频占位图。"""
         self._failed = bool(failed)
         if self._failed:
             self._stop_preview_animation()
+            self._preview_pixmap = QPixmap()
+            if self._is_video_card():
+                self._apply_preview_icon()
+                return
             self.preview_button.clear_preview_pixmap()
         self.preview_button.setText(self._preview_text())
 
@@ -997,10 +1081,17 @@ class PawchiveCardWidget(QFrame):
         return QPixmap.fromImage(image)
 
     @staticmethod
-    def _apply_video_badge(
-        pixmap: QPixmap, card_theme: PawchiveCardTheme, file_ext: str = ""
+    def _apply_type_badge(
+        pixmap: QPixmap,
+        card_theme: PawchiveCardTheme,
+        text: str,
+        *,
+        kind: str = "other",
     ) -> QPixmap:
-        ext = str(file_ext or "").strip().lower().lstrip(".").upper() or "VIDEO"
+        """右下角格式徽章：视频带播放三角，动图带主题强调色圆点，其余显示扩展名。"""
+        label = str(text or "").strip().lower().lstrip(".").upper()
+        if not label:
+            return QPixmap(pixmap)
         image = pixmap.toImage().convertToFormat(QtGui.QImage.Format_ARGB32_Premultiplied)
         painter = QtGui.QPainter(image)
         painter.setRenderHint(QtGui.QPainter.Antialiasing)
@@ -1009,9 +1100,15 @@ class PawchiveCardWidget(QFrame):
         font.setWeight(QtGui.QFont.Weight.Bold)
         painter.setFont(font)
         metrics = painter.fontMetrics()
-        text_width = metrics.horizontalAdvance(ext)
+        text_width = metrics.horizontalAdvance(label)
         text_height = metrics.height()
-        badge_w = text_width + _VIDEO_BADGE_H_PADDING * 2 + _VIDEO_PLAY_TRIANGLE_SIZE + 4
+        if kind == "video":
+            leading = _VIDEO_PLAY_TRIANGLE_SIZE + 4
+        elif kind == "animated":
+            leading = _ANIMATED_DOT_DIAMETER + 4
+        else:
+            leading = 0
+        badge_w = text_width + _VIDEO_BADGE_H_PADDING * 2 + leading
         badge_h = text_height + _VIDEO_BADGE_V_PADDING * 2
         badge_x = image.width() - badge_w - _VIDEO_BADGE_MARGIN
         badge_y = image.height() - badge_h - _VIDEO_BADGE_MARGIN
@@ -1020,25 +1117,49 @@ class PawchiveCardWidget(QFrame):
         painter.setBrush(qcolor_from_css(card_theme.video_badge_bg))
         painter.drawRoundedRect(badge_rect, _VIDEO_BADGE_RADIUS, _VIDEO_BADGE_RADIUS)
         text_color = qcolor_from_css(card_theme.video_badge_text)
+        text_x = badge_x + _VIDEO_BADGE_H_PADDING
+        if kind == "video":
+            painter.setPen(text_color)
+            tri_cx = badge_x + _VIDEO_BADGE_H_PADDING + _VIDEO_PLAY_TRIANGLE_SIZE / 2
+            tri_cy = badge_y + badge_h / 2
+            tri = QtGui.QPolygonF([
+                QtCore.QPointF(
+                    tri_cx - _VIDEO_PLAY_TRIANGLE_SIZE / 2,
+                    tri_cy - _VIDEO_PLAY_TRIANGLE_SIZE / 2,
+                ),
+                QtCore.QPointF(tri_cx + _VIDEO_PLAY_TRIANGLE_SIZE / 2, tri_cy),
+                QtCore.QPointF(
+                    tri_cx - _VIDEO_PLAY_TRIANGLE_SIZE / 2,
+                    tri_cy + _VIDEO_PLAY_TRIANGLE_SIZE / 2,
+                ),
+            ])
+            painter.setBrush(text_color)
+            painter.drawPolygon(tri)
+            text_x = badge_x + _VIDEO_BADGE_H_PADDING + _VIDEO_PLAY_TRIANGLE_SIZE + 4
+        elif kind == "animated":
+            from qfluentwidgets import themeColor
+
+            dot_r = _ANIMATED_DOT_DIAMETER / 2.0
+            dot_cx = badge_x + _VIDEO_BADGE_H_PADDING + dot_r
+            dot_cy = badge_y + badge_h / 2.0
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(themeColor())
+            painter.drawEllipse(QtCore.QPointF(dot_cx, dot_cy), dot_r, dot_r)
+            text_x = badge_x + _VIDEO_BADGE_H_PADDING + _ANIMATED_DOT_DIAMETER + 4
         painter.setPen(text_color)
-        tri_cx = badge_x + _VIDEO_BADGE_H_PADDING + _VIDEO_PLAY_TRIANGLE_SIZE / 2
-        tri_cy = badge_y + badge_h / 2
-        tri = QtGui.QPolygonF([
-            QtCore.QPointF(
-                tri_cx - _VIDEO_PLAY_TRIANGLE_SIZE / 2, tri_cy - _VIDEO_PLAY_TRIANGLE_SIZE / 2
-            ),
-            QtCore.QPointF(tri_cx + _VIDEO_PLAY_TRIANGLE_SIZE / 2, tri_cy),
-            QtCore.QPointF(
-                tri_cx - _VIDEO_PLAY_TRIANGLE_SIZE / 2, tri_cy + _VIDEO_PLAY_TRIANGLE_SIZE / 2
-            ),
-        ])
-        painter.setBrush(text_color)
-        painter.drawPolygon(tri)
-        text_x = badge_x + _VIDEO_BADGE_H_PADDING + _VIDEO_PLAY_TRIANGLE_SIZE + 2
         text_y = badge_y + (badge_h - text_height) / 2
-        painter.drawText(QtCore.QPointF(text_x, text_y + metrics.ascent()), ext)
+        painter.drawText(QtCore.QPointF(text_x, text_y + metrics.ascent()), label)
         painter.end()
         return QPixmap.fromImage(image)
+
+    @staticmethod
+    def _apply_video_badge(
+        pixmap: QPixmap, card_theme: PawchiveCardTheme, file_ext: str = ""
+    ) -> QPixmap:
+        ext = str(file_ext or "").strip().lower().lstrip(".").upper() or "VIDEO"
+        return PawchiveCardWidget._apply_type_badge(
+            pixmap, card_theme, ext, kind="video"
+        )
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
