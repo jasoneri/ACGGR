@@ -108,6 +108,10 @@ class _DetailVideoPreview:
         progress = self.video_proxy.progress_for_post(post_id)
         if progress is not None:
             self.apply_progress(progress)
+        if self.controller.matches(post_id=post_id):
+            recover = getattr(self.viewer.video_mgr, "recover_if_stalled", None)
+            if callable(recover):
+                recover()
 
     def apply_progress(self, progress):
         if not self.controller.matches(post_id=progress.post_id):
@@ -588,6 +592,9 @@ class DetailPreviewController(QtCore.QObject):
         #: 真原图（file_url 才是动图/未缩放原文件；large 可能是静态样本）
         true_original_url = post.file_url or post.large_file_url or thumb_url
         mode = str(viewer_source_mode()) if viewer_source_mode is not None else "auto"
+        if self._uses_video_preview(post):
+            self._execute_request(_PREVIEW_REQUEST, tab_id, post, force_url=preview_url, tier="original")
+            return
         if self._is_animated_post(post):
             return (true_original_url, None, False)
         if mode == "on":
@@ -606,6 +613,9 @@ class DetailPreviewController(QtCore.QObject):
         if not post.is_supported and not self._uses_video_preview(post) and not post.has_renderable_preview_asset:
             if self.matches(post_id=post.post_id):
                 self.viewer.show_error_infobar(self._detail_preview_error_message(post, "non-renderable preview"))
+            return
+        if self._uses_video_preview(post):
+            self._execute_request(_PREVIEW_REQUEST, tab_id, post, force_url=preview_url, tier="original")
             return
         if self._is_animated_post(post):
             self._load_animated_preview(tab_id, post)

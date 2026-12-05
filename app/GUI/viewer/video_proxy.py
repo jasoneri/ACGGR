@@ -14,8 +14,10 @@ cache_progress / cache_ready 由独立线程节流发出。
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
+import re
 import secrets
 import tempfile
 import threading
@@ -39,13 +41,27 @@ STREAM_CHUNK_SIZE = 64 * 1024
 DEFAULT_CONTENT_TYPE = "application/octet-stream"
 RANGE_PROBE_HEADER = "bytes=0-0"
 
-#: 起播阈值 = 总长的 1/3；总长未知时用下面的兜底字节数。
+#: 起播阈值 = min(总长的 1/3, MAX_STARTUP_THRESHOLD_BYTES)；总长未知时用兜底字节数。
 SEGMENT_COUNT = 3
 FIRST_SEGMENT_FALLBACK_BYTES = 2 * 1024 * 1024
+MAX_STARTUP_THRESHOLD_BYTES: int = 2 * 1024 * 1024
 #: 元数据尾部窗口（MP4 moov 常在文件尾）：下载它才算"可起播"。
 TAIL_METADATA_WINDOW_BYTES = 512 * 1024
 #: 进度线程节流间隔。
 PROGRESS_TICK_MS = 120
+#: HEAD 被拒或不支持时回退 GET Range 探测的状态码。
+_HEAD_FALLBACK_STATUSES = frozenset({
+    int(HTTPStatus.BAD_REQUEST),
+    int(HTTPStatus.FORBIDDEN),
+    int(HTTPStatus.METHOD_NOT_ALLOWED),
+    int(HTTPStatus.NOT_IMPLEMENTED),
+})
+#: GET 签名链接过期触发单次刷新的状态码。
+_URL_REFRESH_STATUSES = frozenset({
+    int(HTTPStatus.FORBIDDEN),
+    int(HTTPStatus.GONE),
+})
+_URL_IN_TEXT_RE = re.compile(r"https?://[^\s'\"<>)\]]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,12 +105,42 @@ def safe_proxy_url(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}{parts.path}"
 
 
+def _safe_key_label(key: t.Any) -> str:
+    """Return a query-stripped label when ``key`` is a URL."""
+    text = str(key)
+    parts = urlsplit(text)
+    if parts.scheme and parts.netloc:
+        return safe_proxy_url(text)
+    return text
+
+
+def _safe_cache_prefix(cache_prefix: str, post_id: t.Any) -> str:
+    """Build a filesystem-safe cache filename prefix without raw keys or URLs."""
+    safe_prefix = re.sub(r"[^A-Za-z0-9._-]+", "_", str(cache_prefix or "video")).strip("_") or "video"
+    key_digest = hashlib.sha1(str(post_id).encode("utf-8", "replace")).hexdigest()[:12]
+    return f"{safe_prefix}-{key_digest}-"
+
+
+def _header_value(headers: t.Any, name: str) -> str:
+    """Read an HTTP header case-insensitively across dict and httpx.Headers."""
+    if not headers:
+        return ""
+    value = headers.get(name)
+    if value is not None:
+        return str(value)
+    target = name.lower()
+    for key, item in headers.items():
+        if str(key).lower() == target:
+            return str(item)
+    return ""
+
+
 def redacted_error_message(exc: BaseException, source_url: str) -> str:
     """异常文案里若带完整源 URL（含签名 query），替换成剥签名的版本。"""
     message = str(exc)
     if source_url:
         message = message.replace(str(source_url), safe_proxy_url(source_url))
-    return message
+    return _URL_IN_TEXT_RE.sub(lambda match: safe_proxy_url(match.group(0)), message)
 
 
 class VideoCacheSession:
@@ -114,10 +160,15 @@ class VideoCacheSession:
         source_url: str,
         stream_factory: t.Callable[..., t.ContextManager[t.Any]],
         cache_prefix: str = "video",
+        url_refresher: t.Optional[t.Callable[[t.Any, str], t.Optional[str]]] = None,
+        challenge_exception_types: tuple[type[BaseException], ...] = (),
     ):
         self.post_id = post_id
         self.source_url = str(source_url)
         self._stream_factory = stream_factory
+        self._url_refresher = url_refresher
+        self._refreshed_once = False
+        self._challenge_exception_types = tuple(challenge_exception_types or ())
         self._condition = threading.Condition()
         self._closed = False
         self._complete = False
@@ -127,16 +178,20 @@ class VideoCacheSession:
         self._cached_bytes = 0
         self._cached_ranges: list[tuple[int, int]] = []
         self._metadata_required_ranges: list[tuple[int, int]] = []
+        self._priority_queue: list[tuple[int, int]] = []
+        self._active_range: t.Optional[tuple[int, int]] = None
+        self._active_offset = 0
         self._ready_to_play = False
         self._last_emitted: t.Optional[VideoCacheProgress] = None
+        prefix = _safe_cache_prefix(cache_prefix, post_id)
         cache_file = tempfile.NamedTemporaryFile(
-            prefix=f"{cache_prefix}-{post_id}-", suffix=".cache", delete=False
+            prefix=prefix, suffix=".cache", delete=False
         )
         self._cache_path = Path(cache_file.name)
         cache_file.close()
         self._thread = threading.Thread(
             target=self._download_loop,
-            name=f"{cache_prefix.capitalize()}VideoCache-{post_id}",
+            name=f"{prefix.rstrip('-')}VideoCache",
             daemon=True,
         )
         self._thread.start()
@@ -153,6 +208,52 @@ class VideoCacheSession:
             _LOG.debug("failed to remove video cache file %s", self._cache_path, exc_info=True)
 
     # ---- 对外（主线程 / HTTP 线程都可调）----
+    def has_error(self) -> bool:
+        with self._condition:
+            return self._error is not None
+
+    def startup_threshold(self) -> int:
+        with self._condition:
+            return self._startup_threshold_locked()
+
+    def is_range_cached(self, start: int, end: int) -> bool:
+        req_start = max(0, int(start))
+        req_end = max(req_start, int(end))
+        with self._condition:
+            return self._is_range_cached_locked(req_start, req_end + 1)
+
+    def request_priority_range(self, start: int, end: int) -> None:
+        """Prioritize downloading ``[start, end]`` ahead of background segments."""
+        req_start = max(0, int(start))
+        req_end = max(req_start, int(end))
+        with self._condition:
+            if self._closed or self._complete or self._total_bytes <= 0:
+                return
+            if req_start >= self._total_bytes:
+                return
+            req_end = min(self._total_bytes - 1, req_end)
+            if self._is_range_cached_locked(req_start, req_end + 1):
+                return
+            span_end = min(
+                self._total_bytes - 1,
+                max(req_end, req_start + MAX_STARTUP_THRESHOLD_BYTES - 1),
+            )
+            if self._active_stream_covers_start_locked(req_start):
+                assert self._active_range is not None
+                active_end = self._active_range[1]
+                if span_end <= active_end:
+                    return
+                req_start = active_end + 1
+                if req_start > span_end or self._is_range_cached_locked(req_start, span_end + 1):
+                    return
+            if any(
+                q_start <= req_start and span_end <= q_end
+                for q_start, q_end in self._priority_queue
+            ):
+                return
+            self._priority_queue.append((req_start, span_end))
+            self._condition.notify_all()
+
     def progress(self) -> VideoCacheProgress:
         with self._condition:
             return self._progress_locked()
@@ -236,27 +337,94 @@ class VideoCacheSession:
             with self._stream_factory(
                 self.source_url, method="HEAD", headers={"Accept": "*/*"}, timeout=STREAM_TIMEOUT
             ) as response:
-                self._apply_response_metadata(response)
-                return
-        except Exception as exc:  # noqa: BLE001 - 405/不支持 HEAD 时退回 Range 探测
-            if not self._is_method_not_allowed(exc):
+                total_bytes = self._resolve_total_bytes(response)
+                if total_bytes > 0:
+                    self._apply_response_metadata(response, total_bytes=total_bytes)
+                    return
+        except Exception as exc:  # noqa: BLE001 - HEAD 不支持/被拒或无长度时退回 Range GET 探测
+            if not self._should_fallback_head_error(exc):
                 raise
         self._probe_range_metadata()
 
-    @staticmethod
-    def _is_method_not_allowed(exc: BaseException) -> bool:
+    def _extract_http_status(self, exc: BaseException) -> t.Optional[int]:
+        if self._challenge_exception_types and isinstance(exc, self._challenge_exception_types):
+            return None
+        if hasattr(exc, "verify_url"):
+            return None
         response = getattr(exc, "response", None)
         status = getattr(response, "status_code", None)
+        if status is None and response is not None:
+            status = getattr(response, "status", None)
         if status is None:
             status = getattr(exc, "status", None)
+        if status is None:
+            status = getattr(exc, "code", None)
+        if status is None:
+            status = getattr(exc, "status_code", None)
         try:
-            return int(status or 0) == int(HTTPStatus.METHOD_NOT_ALLOWED)
+            value = int(status)
         except (TypeError, ValueError):
+            return None
+        return value if value > 0 else None
+
+    def _should_fallback_head_error(self, exc: BaseException) -> bool:
+        status = self._extract_http_status(exc)
+        if status is None:
             return False
+        if status in _HEAD_FALLBACK_STATUSES:
+            return True
+        return status == int(HTTPStatus.GONE) and self._url_refresher is not None
+
+    def _try_refresh_source_url(self, exc: BaseException, *, method: str) -> bool:
+        if method.upper() != "GET":
+            return False
+        if self._extract_http_status(exc) not in _URL_REFRESH_STATUSES:
+            return False
+        with self._condition:
+            if self._url_refresher is None or self._refreshed_once:
+                return False
+            self._refreshed_once = True
+            current_url = self.source_url
+            refresher = self._url_refresher
+        refreshed = refresher(self.post_id, current_url)
+        refreshed_text = str(refreshed or "")
+        if not refreshed_text.strip():
+            return False
+        with self._condition:
+            self.source_url = refreshed_text
+        _LOG.info(
+            "VideoCacheSession refreshed source URL key=%s url=%s",
+            _safe_key_label(self.post_id),
+            safe_proxy_url(refreshed_text),
+        )
+        return True
+
+    @contextmanager
+    def _open_stream_with_refresh(
+        self,
+        *,
+        method: str = "GET",
+        headers: t.Optional[dict] = None,
+        timeout: float = STREAM_TIMEOUT,
+    ):
+        yielded = False
+        try:
+            with self._stream_factory(
+                self.source_url, method=method, headers=headers, timeout=timeout
+            ) as response:
+                yielded = True
+                yield response
+                return
+        except Exception as exc:  # noqa: BLE001 - 403/410 时单次刷新签名 URL 重试
+            if yielded or not self._try_refresh_source_url(exc, method=method):
+                raise
+        with self._stream_factory(
+            self.source_url, method=method, headers=headers, timeout=timeout
+        ) as response:
+            yield response
 
     def _probe_range_metadata(self):
-        with self._stream_factory(
-            self.source_url,
+        with self._open_stream_with_refresh(
             method="GET",
             headers={"Accept": "*/*", "Range": RANGE_PROBE_HEADER},
             timeout=STREAM_TIMEOUT,
@@ -279,36 +447,63 @@ class VideoCacheSession:
             )
 
     def _download_range_segments(self, total_bytes: int):
-        for start, end in self._priority_ranges(total_bytes):
+        planned = self._priority_ranges(total_bytes)
+        while True:
             with self._condition:
                 if self._closed or self._complete:
                     return
-                if self._is_range_cached_locked(start, end + 1):
-                    continue
-            with self._stream_factory(
-                self.source_url,
-                method="GET",
-                headers={"Accept": "*/*", "Range": f"bytes={start}-{end}"},
-                timeout=STREAM_TIMEOUT,
-            ) as response:
-                if int(getattr(response, "status_code", 0)) != int(HTTPStatus.PARTIAL_CONTENT):
-                    # 上游不支持 Range：只能整段重下。
-                    self._download_response_body(
-                        response, start=0, total_bytes=total_bytes, complete_when_done=True
+                next_item = self._next_download_range_locked(planned)
+                if next_item is None:
+                    break
+                start, end, is_priority = next_item
+                self._active_range = (start, end)
+                self._active_offset = start
+            try:
+                with self._open_stream_with_refresh(
+                    method="GET",
+                    headers={"Accept": "*/*", "Range": f"bytes={start}-{end}"},
+                    timeout=STREAM_TIMEOUT,
+                ) as response:
+                    if int(getattr(response, "status_code", 0)) != int(HTTPStatus.PARTIAL_CONTENT):
+                        # 上游不支持 Range：只能整段重下。
+                        with self._condition:
+                            self._active_range = (0, max(0, total_bytes - 1))
+                            self._active_offset = 0
+                        self._download_response_body(
+                            response,
+                            start=0,
+                            total_bytes=total_bytes,
+                            complete_when_done=True,
+                            is_priority=False,
+                        )
+                        return
+                    self._apply_response_metadata(response, total_bytes=total_bytes)
+                    written, interrupted = self._download_response_body(
+                        response,
+                        start=start,
+                        total_bytes=total_bytes,
+                        complete_when_done=False,
+                        is_priority=is_priority,
                     )
-                    return
-                self._apply_response_metadata(response, total_bytes=total_bytes)
-                self._download_response_body(
-                    response, start=start, total_bytes=total_bytes, complete_when_done=False
-                )
+                    if written == 0 and not interrupted:
+                        with self._condition:
+                            if self._closed:
+                                return
+                        raise EOFError(
+                            f"upstream range stream returned no data: bytes={start}-{end}"
+                        )
+            finally:
+                with self._condition:
+                    self._active_range = None
+                    self._active_offset = 0
         with self._condition:
             fully_cached = self._is_range_cached_locked(0, total_bytes)
         if fully_cached:
             self._mark_complete(total_bytes, total_bytes=total_bytes)
 
     def _download_full_stream(self):
-        with self._stream_factory(
-            self.source_url, method="GET", headers={"Accept": "*/*"}, timeout=STREAM_TIMEOUT
+        with self._open_stream_with_refresh(
+            method="GET", headers={"Accept": "*/*"}, timeout=STREAM_TIMEOUT
         ) as response:
             total_bytes = self._resolve_total_bytes(response)
             self._apply_response_metadata(response, total_bytes=total_bytes)
@@ -317,9 +512,17 @@ class VideoCacheSession:
             )
 
     def _download_response_body(
-        self, response, *, start: int, total_bytes: int, complete_when_done: bool
-    ):
+        self,
+        response,
+        *,
+        start: int,
+        total_bytes: int,
+        complete_when_done: bool,
+        is_priority: bool = False,
+    ) -> tuple[int, bool]:
         offset = int(start)
+        written = 0
+        interrupted = False
         with self._cache_path.open("r+b") as handle:
             if total_bytes > 0:
                 handle.truncate(total_bytes)
@@ -328,22 +531,34 @@ class VideoCacheSession:
                     continue
                 with self._condition:
                     if self._closed:
-                        return
+                        return written, False
                 chunk_start = offset
                 handle.seek(offset)
                 handle.write(chunk)
                 handle.flush()
                 offset += len(chunk)
-                self._mark_cached_range(chunk_start, offset)
-        if complete_when_done:
+                written += len(chunk)
+                with self._condition:
+                    self._active_offset = offset
+                    self._add_cached_range_locked(chunk_start, offset)
+                    self._ready_to_play = self._is_ready_to_play_locked()
+                    self._condition.notify_all()
+                    if not complete_when_done and self._should_interrupt_active_locked(is_priority):
+                        interrupted = True
+                        break
+        if complete_when_done and not interrupted:
             self._mark_complete(offset, total_bytes=total_bytes)
+        return written, interrupted
 
     # ---- 状态更新（全部持锁）----
     def _apply_response_metadata(self, response, *, total_bytes: t.Optional[int] = None):
         resolved_total = (
             self._resolve_total_bytes(response) if total_bytes is None else int(total_bytes)
         )
-        content_type = response.headers.get("content-type") or DEFAULT_CONTENT_TYPE
+        content_type = (
+            _header_value(getattr(response, "headers", None), "content-type").strip()
+            or DEFAULT_CONTENT_TYPE
+        )
         with self._condition:
             if resolved_total > 0:
                 self._total_bytes = resolved_total
@@ -388,8 +603,77 @@ class VideoCacheSession:
 
     def _startup_threshold_locked(self) -> int:
         if self._total_bytes > 0:
-            return max(1, math.ceil(self._total_bytes / SEGMENT_COUNT))
+            return min(
+                max(1, math.ceil(self._total_bytes / SEGMENT_COUNT)),
+                MAX_STARTUP_THRESHOLD_BYTES,
+            )
         return FIRST_SEGMENT_FALLBACK_BYTES
+
+    def _active_stream_covers_start_locked(self, start: int) -> bool:
+        if self._active_range is None:
+            return False
+        active_start, active_end = self._active_range
+        if start < active_start or start > active_end:
+            return False
+        return self._active_offset <= start <= self._active_offset + (4 * STREAM_CHUNK_SIZE)
+
+    def _should_interrupt_active_locked(self, is_priority: bool) -> bool:
+        if not self._priority_queue or self._active_range is None:
+            return False
+        active_start, active_end = self._active_range
+        if not is_priority:
+            return any(
+                not self._active_stream_covers_start_locked(q_start)
+                for q_start, _q_end in self._priority_queue
+            )
+        remaining_bytes = active_end - self._active_offset + 1
+        if remaining_bytes <= MAX_STARTUP_THRESHOLD_BYTES:
+            return False
+        head_window_end = min(active_end, active_start + MAX_STARTUP_THRESHOLD_BYTES - 1)
+        return any(
+            not (active_start <= q_start <= head_window_end)
+            and not self._active_stream_covers_start_locked(q_start)
+            for q_start, _q_end in self._priority_queue
+        )
+
+    def _uncached_subranges_locked(self, start: int, end: int) -> list[tuple[int, int]]:
+        cursor = max(0, int(start))
+        target_end_exclusive = int(end) + 1
+        if self._total_bytes > 0:
+            target_end_exclusive = min(target_end_exclusive, self._total_bytes)
+        if target_end_exclusive <= cursor:
+            return []
+        missing: list[tuple[int, int]] = []
+        for range_start, range_end in self._cached_ranges:
+            if range_end <= cursor:
+                continue
+            if range_start >= target_end_exclusive:
+                break
+            if range_start > cursor:
+                missing.append((cursor, range_start - 1))
+            cursor = max(cursor, range_end)
+            if cursor >= target_end_exclusive:
+                break
+        if cursor < target_end_exclusive:
+            missing.append((cursor, target_end_exclusive - 1))
+        return missing
+
+    def _next_download_range_locked(
+        self, planned: list[tuple[int, int]]
+    ) -> t.Optional[tuple[int, int, bool]]:
+        while self._priority_queue:
+            req_start, req_end = self._priority_queue.pop(0)
+            missing = self._uncached_subranges_locked(req_start, req_end)
+            if not missing:
+                continue
+            for tail in reversed(missing[1:]):
+                self._priority_queue.insert(0, tail)
+            return missing[0][0], missing[0][1], True
+        for seg_start, seg_end in planned:
+            missing = self._uncached_subranges_locked(seg_start, seg_end)
+            if missing:
+                return missing[0][0], missing[0][1], False
+        return None
 
     def _active_segment_index_locked(self) -> int:
         if self._total_bytes <= 0:
@@ -523,12 +807,15 @@ class VideoCacheSession:
 
     @staticmethod
     def _resolve_total_bytes(response) -> int:
-        content_range = str(response.headers.get("content-range") or "")
+        headers = getattr(response, "headers", None)
+        content_range = _header_value(headers, "content-range")
         if "/" in content_range:
             tail = content_range.rsplit("/", 1)[-1].strip()
             if tail.isdigit():
                 return int(tail)
-        content_length = str(response.headers.get("content-length") or "").strip()
+        if int(getattr(response, "status_code", 0) or 0) == int(HTTPStatus.PARTIAL_CONTENT):
+            return 0
+        content_length = _header_value(headers, "content-length").strip()
         return int(content_length) if content_length.isdigit() else 0
 
 
@@ -629,20 +916,27 @@ class VideoProxyBase(QtCore.QObject):
         self._progress_thread.join(timeout=2.0)
 
     # ---- 登记 / 释放 ----
-    def register_source(self, source_url: str, key: t.Any = None) -> str:
-        """登记一条源（同一 key + 同一 URL 复用会话），返回本地播放 URL。"""
+    def register_source(
+        self,
+        source_url: str,
+        key: t.Any = None,
+        *,
+        url_refresher: t.Optional[t.Callable[[t.Any, str], t.Optional[str]]] = None,
+    ) -> str:
+        """登记一条源（同一 key + 同一 URL 且未失败时复用会话），返回本地播放 URL。"""
         url = str(source_url or "")
         if not url:
             raise ValueError("video source url is required")
         route_key = url if key is None else key
+        old_route: t.Optional[VideoRoute] = None
         with self._lock:
             self._ensure_open()
             token = self._key_tokens.get(route_key)
             route = self._routes.get(token) if token is not None else None
-            if route is not None and route.source_url == url:
+            if route is not None and route.source_url == url and not route.cache.has_error():
                 return self._build_local_url(token)
             if route is not None:
-                route.cache.close()
+                old_route = route
                 self._ready_keys.discard(route.post_id)
             if token is not None:
                 self._routes.pop(token, None)
@@ -652,10 +946,15 @@ class VideoProxyBase(QtCore.QObject):
                 source_url=url,
                 stream_factory=self._stream,
                 cache_prefix=self.cache_prefix,
+                url_refresher=url_refresher,
+                challenge_exception_types=self.challenge_exception_types,
             )
             self._key_tokens[route_key] = token
             self._routes[token] = VideoRoute(post_id=route_key, source_url=url, cache=cache)
-            return self._build_local_url(token)
+            local_url = self._build_local_url(token)
+        if old_route is not None:
+            old_route.cache.close()
+        return local_url
 
     def release_source(self, key: t.Any = None):
         """释放一条源（``key is None`` = 释放全部）。"""
@@ -682,28 +981,42 @@ class VideoProxyBase(QtCore.QObject):
         return None if route is None else route.cache.progress()
 
     # ---- HTTP 入口（server 线程）----
+    @staticmethod
+    def _redact_route_error(exc: BaseException, route: VideoRoute) -> str:
+        message = redacted_error_message(exc, route.cache.source_url or route.source_url)
+        if route.source_url:
+            message = message.replace(route.source_url, safe_proxy_url(route.source_url))
+        return message
+
     def handle_http_request(self, handler: _ProxyHandler, *, include_body: bool):
         route = self._route_for_path(handler.path)
         if route is None:
             self._send_error_response(handler, HTTPStatus.NOT_FOUND, "unknown video token")
             return
+        headers_sent = False
         try:
-            if include_body:
-                if not route.cache.wait_until_ready():
-                    raise TimeoutError(
-                        f"video cache was not ready within 30s: key={route.post_id}"
-                    )
-            elif not route.cache.wait_until_described():
+            if not route.cache.wait_until_described():
                 raise TimeoutError(
-                    f"video metadata was not available within 30s: key={route.post_id}"
+                    f"video metadata was not available within 30s: key={_safe_key_label(route.post_id)}"
                 )
             total_bytes, content_type = route.cache.describe()
             range_header = str(handler.headers.get("Range") or "").strip()
             try:
                 start, end, status = self._resolve_response_range(range_header, total_bytes)
             except RangeNotSatisfiable as exc:
+                headers_sent = True
                 self._send_range_not_satisfiable_response(handler, total_bytes, str(exc))
                 return
+            if include_body:
+                startup_threshold = route.cache.startup_threshold()
+                if total_bytes > 0 and range_header and start >= startup_threshold:
+                    route.cache.request_priority_range(start, end)
+                elif not route.cache.wait_until_ready():
+                    raise TimeoutError(
+                        f"video cache was not ready within 30s: key={_safe_key_label(route.post_id)}"
+                    )
+                total_bytes, content_type = route.cache.describe()
+            headers_sent = True
             self._send_cache_response_headers(
                 handler, status, start, end, total_bytes, content_type
             )
@@ -713,26 +1026,26 @@ class VideoProxyBase(QtCore.QObject):
             return
         except self.challenge_exception_types as exc:  # type: ignore[misc]
             self.challenge_detected.emit(route.post_id, exc)
-            try:
-                self._send_error_response(handler, HTTPStatus.BAD_GATEWAY, str(exc))
-            except ClientDisconnected:
-                return
-        except OSError as exc:
-            if str(exc).strip():
-                self.request_failed.emit(route.post_id, str(exc))
-            return
+            if not headers_sent:
+                try:
+                    self._send_error_response(
+                        handler, HTTPStatus.BAD_GATEWAY, self._redact_route_error(exc, route)
+                    )
+                except ClientDisconnected:
+                    return
         except Exception as exc:  # noqa: BLE001 - 任何异常都要变成本地 502，不能吊死 Qt
-            message = redacted_error_message(exc, route.source_url)
+            message = self._redact_route_error(exc, route) or type(exc).__name__
             self.request_failed.emit(route.post_id, message)
-            try:
-                self._send_error_response(handler, HTTPStatus.BAD_GATEWAY, message)
-            except ClientDisconnected:
-                return
+            if not headers_sent:
+                try:
+                    self._send_error_response(handler, HTTPStatus.BAD_GATEWAY, message)
+                except (ClientDisconnected, OSError):
+                    return
             _LOG.error(
                 "%s request failed key=%s source_url=%s error=%s",
                 type(self).__name__,
-                route.post_id,
-                safe_proxy_url(route.source_url),
+                _safe_key_label(route.post_id),
+                safe_proxy_url(route.cache.source_url or route.source_url),
                 type(exc).__name__,
             )
 
@@ -748,8 +1061,13 @@ class VideoProxyBase(QtCore.QObject):
                 if progress is None:
                     continue
                 self.cache_progress.emit(progress)
-                if progress.ready_to_play and progress.post_id not in self._ready_keys:
-                    self._ready_keys.add(progress.post_id)
+                emit_ready = False
+                if progress.ready_to_play:
+                    with self._lock:
+                        if not self._closed and progress.post_id not in self._ready_keys:
+                            self._ready_keys.add(progress.post_id)
+                            emit_ready = True
+                if emit_ready:
                     self.cache_ready.emit(progress.post_id)
             QtCore.QThread.msleep(PROGRESS_TICK_MS)
 
@@ -797,6 +1115,15 @@ class VideoProxyBase(QtCore.QObject):
         return start, min(end, total_bytes - 1), HTTPStatus.PARTIAL_CONTENT
 
     # ---- 响应写出 ----
+    @staticmethod
+    def _finish_headers(handler: _ProxyHandler):
+        try:
+            handler.end_headers()
+        except OSError as exc:
+            if is_client_disconnect_error(exc):
+                raise ClientDisconnected() from exc
+            raise
+
     def _send_range_not_satisfiable_response(
         self, handler: _ProxyHandler, total_bytes: int, message: str
     ):
@@ -808,7 +1135,7 @@ class VideoProxyBase(QtCore.QObject):
         handler.send_header("Content-Range", f"bytes */{max(0, total_bytes)}")
         handler.send_header("Content-Length", str(len(payload)))
         handler.send_header("Connection", "close")
-        handler.end_headers()
+        self._finish_headers(handler)
         if handler.command != "HEAD":
             self._write_response_payload(handler, payload)
 
@@ -818,7 +1145,7 @@ class VideoProxyBase(QtCore.QObject):
         handler.send_header("Content-Type", "text/plain; charset=utf-8")
         handler.send_header("Content-Length", str(len(payload)))
         handler.send_header("Connection", "close")
-        handler.end_headers()
+        self._finish_headers(handler)
         if handler.command == "HEAD":
             return
         self._write_response_payload(handler, payload)
@@ -832,8 +1159,9 @@ class VideoProxyBase(QtCore.QObject):
                 raise ClientDisconnected() from exc
             raise
 
-    @staticmethod
+    @classmethod
     def _send_cache_response_headers(
+        cls,
         handler: _ProxyHandler,
         status: HTTPStatus,
         start: int,
@@ -849,7 +1177,7 @@ class VideoProxyBase(QtCore.QObject):
         if status == HTTPStatus.PARTIAL_CONTENT:
             handler.send_header("Content-Range", f"bytes {start}-{end}/{total_bytes}")
         handler.send_header("Connection", "close")
-        handler.end_headers()
+        cls._finish_headers(handler)
 
     def _forward_cache_range(
         self, handler: _ProxyHandler, cache: VideoCacheSession, start: int, end: int
@@ -857,6 +1185,10 @@ class VideoProxyBase(QtCore.QObject):
         offset = start
         while offset <= end:
             chunk_end = min(end, offset + STREAM_CHUNK_SIZE - 1)
+            if not cache.is_range_cached(offset, chunk_end):
+                cache.request_priority_range(
+                    offset, min(end, offset + MAX_STARTUP_THRESHOLD_BYTES - 1)
+                )
             if not cache.wait_for_range(offset, chunk_end):
                 raise TimeoutError(
                     f"video cache range wait timed out: start={offset} end={chunk_end}"
@@ -882,6 +1214,7 @@ class VideoProxyBase(QtCore.QObject):
 __all__ = [
     "ClientDisconnected",
     "DEFAULT_CONTENT_TYPE",
+    "MAX_STARTUP_THRESHOLD_BYTES",
     "RangeNotSatisfiable",
     "VideoCacheProgress",
     "VideoCacheSession",

@@ -4,13 +4,12 @@ from dataclasses import dataclass
 
 from PySide6 import QtCore
 from PySide6.QtCore import Qt, qtTrId, Signal
-from PySide6.QtGui import QColor, QPainter, QPixmap, QMovie
-from PySide6.QtWidgets import QApplication, QFrame, QGraphicsView, QHBoxLayout, QLabel, QVBoxLayout, QWidget, QSizePolicy
+from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget, QSizePolicy
 from qfluentwidgets import (
-    BodyLabel, FluentIcon as FIF, IndeterminateProgressRing, PrimaryToolButton, PushButton, ScrollArea,
-    Slider, ToolButton, TransparentToggleToolButton, TransparentToolButton,
+    BodyLabel, FluentIcon as FIF, PrimaryToolButton, PushButton, ScrollArea,
+    ToolButton, TransparentToggleToolButton, TransparentToolButton,
 )
-from qfluentwidgets.multimedia import VideoWidget, SimpleMediaPlayBar
 from qframelesswindow.utils import startSystemMove
 
 from app.GUI.viewer import (
@@ -41,108 +40,13 @@ class _PlaybackPolicy:
     def default(cls) -> "_PlaybackPolicy":
         return cls(autoplay=True, muted=True, loop=False)
 
-class BufferedProgressSlider(Slider):
-    def __init__(self, orientation=Qt.Horizontal, parent=None):
-        super().__init__(orientation, parent)
-        self._buffered_ratio = 0.0
-        self.apply_theme()
-        self.setObjectName("BufferedProgressSlider")
-
-    def bufferedRatio(self) -> float:
-        return self._buffered_ratio
-
-    def setBufferedRatio(self, ratio: float):
-        normalized = max(0.0, min(1.0, float(ratio)))
-        if abs(normalized - self._buffered_ratio) < 0.001:
-            return
-        self._buffered_ratio = normalized
-        self.update()
-
-    def setBufferedRange(self, loaded: int, total: int):
-        self.setBufferedRatio(0.0 if total <= 0 else loaded / total)
-
-    def apply_theme(self):
-        tokens = get_danbooru_qss_tokens()
-        self._track_color = qcolor_from_css(tokens["VIEWER_PROGRESS_TRACK"])
-        self._buffer_color = qcolor_from_css(tokens["VIEWER_PROGRESS_BUFFER"])
-        self._played_color = qcolor_from_css(tokens["VIEWER_PROGRESS_PLAYED"])
-        self.update()
-
-    def _drawHorizonGroove(self, painter: QPainter):
-        width, radius = self.width(), self.handle.width() / 2
-        groove_width = max(0.0, width - radius * 2)
-        groove = QtCore.QRectF(radius, radius - 2, groove_width, 4)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(self._track_color)
-        painter.drawRoundedRect(groove, 2, 2)
-        if groove_width <= 0:
-            return
-        buffered_width = groove_width * self._buffered_ratio
-        if buffered_width > 0:
-            painter.setBrush(self._buffer_color)
-            painter.drawRoundedRect(QtCore.QRectF(radius, radius - 2, buffered_width, 4), 2, 2)
-        total = self.maximum() - self.minimum()
-        if total <= 0:
-            return
-        played_width = (self.value() - self.minimum()) / total * groove_width
-        if played_width > 0:
-            painter.setBrush(self._played_color)
-            painter.drawRoundedRect(QtCore.QRectF(radius, radius - 2, played_width, 4), 2, 2)
-
-
-class _BufferedMediaPlayBar(SimpleMediaPlayBar):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        legacy_slider = self.progressSlider
-        self.hBoxLayout.removeWidget(legacy_slider)
-        legacy_slider.hide()
-        self.progressSlider = BufferedProgressSlider(Qt.Horizontal, self)
-        self.hBoxLayout.insertWidget(1, self.progressSlider, 1)
-        self.player.durationChanged.connect(self.progressSlider.setMaximum)
-        self.progressSlider.sliderMoved.connect(self.player.setPosition)
-        self.progressSlider.clicked.connect(self.player.setPosition)
-        self.progressSlider.setMaximum(max(0, self.player.duration()))
-        self.progressSlider.setValue(max(0, self.player.position()))
-        legacy_slider.deleteLater()
-
-    def setBufferedRatio(self, ratio: float):
-        self.progressSlider.setBufferedRatio(ratio)
-
-    def setBufferedRange(self, loaded: int, total: int):
-        self.progressSlider.setBufferedRange(loaded, total)
-
-    def apply_theme(self):
-        self.progressSlider.apply_theme()
-
-
-class _BufferingIndicator(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("DanbooruVideoBufferingIndicator")
-        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.ring = IndeterminateProgressRing(self, start=False)
-        self.ring.setFixedSize(42, 42)
-        self.ring.setStrokeWidth(4)
-        self.label = BodyLabel(qtTrId("danbooru.viewer.loading"), self)
-        self.label.setObjectName("DanbooruVideoBufferingLabel")
-        self.label.setAlignment(Qt.AlignCenter)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
-        layout.setAlignment(Qt.AlignCenter)
-        layout.addWidget(self.ring, 0, Qt.AlignCenter)
-        layout.addWidget(self.label, 0, Qt.AlignCenter)
-        self.hide()
-
-    def setActive(self, active: bool, text: str = "Loading..."):
-        self.label.setText(text)
-        if active:
-            self.show()
-            self.raise_()
-            self.ring.start()
-            return
-        self.ring.stop()
-        self.hide()
+def _danbooru_progress_colors() -> tuple[QColor, QColor, QColor]:
+    tokens = get_danbooru_qss_tokens()
+    return (
+        qcolor_from_css(tokens["VIEWER_PROGRESS_TRACK"]),
+        qcolor_from_css(tokens["VIEWER_PROGRESS_BUFFER"]),
+        qcolor_from_css(tokens["VIEWER_PROGRESS_PLAYED"]),
+    )
 
 
 class DanbooruImageViewer(ViewerChromeMixin, QWidget):
@@ -339,7 +243,11 @@ class DanbooruImageViewer(ViewerChromeMixin, QWidget):
         """Create QtMultimedia surface/playbar on first video use (avoids FFmpeg cold load at Script open)."""
         if self._video_backend_ready:
             return
-        self.playBar = _BufferedMediaPlayBar(self._play_bar_host)
+        from app.GUI.viewer.video_player import BufferedMediaPlayBar
+
+        self.playBar = BufferedMediaPlayBar(
+            self._play_bar_host, color_resolver=_danbooru_progress_colors,
+        )
         self.playBar.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         host_layout = QHBoxLayout(self._play_bar_host)
         host_layout.setContentsMargins(0, 0, 0, 0)
@@ -359,45 +267,14 @@ class DanbooruImageViewer(ViewerChromeMixin, QWidget):
         self._video_backend_ready = True
 
     class _InnerVideoMgr:
-        class _VideoWidget(VideoWidget):
-            def __init__(self, parent=None):
-                super().__init__(parent)
-                self._using_external_play_bar = False
-
-            def bind_external_play_bar(self, play_bar: SimpleMediaPlayBar):
-                if self._using_external_play_bar and self.playBar is play_bar:
-                    return
-                legacy_play_bar = self.playBar
-                legacy_play_bar.hide()
-                self.playBar = play_bar
-                self._using_external_play_bar = True
-                self.player.setVideoOutput(self.videoItem)
-                legacy_play_bar.deleteLater()
-
-            def enterEvent(self, e):
-                if not self._using_external_play_bar:
-                    super().enterEvent(e)
-
-            def leaveEvent(self, e):
-                if not self._using_external_play_bar:
-                    super().leaveEvent(e)
-
-            def resizeEvent(self, e):
-                if not self._using_external_play_bar:
-                    super().resizeEvent(e)
-                    return
-                QGraphicsView.resizeEvent(self, e)
-                self.videoItem.setSize(QtCore.QSizeF(self.size()))
-                self.fitInView(self.videoItem, Qt.KeepAspectRatio)
-
         def __init__(self, viewer: "DanbooruImageViewer"):
             self.viewer = viewer
             self.policy = self._initial_policy()
             self.player: t.Any = None
             self.frame: t.Optional[QFrame] = None
-            self.surface: t.Optional[DanbooruImageViewer._InnerVideoMgr._VideoWidget] = None
+            self.surface: t.Any = None
             self.hint_label: t.Optional[QLabel] = None
-            self.buffering_indicator: t.Optional[_BufferingIndicator] = None
+            self.buffering_indicator: t.Any = None
             self.source_url = ""
             self.total_bytes = 0
             self.cached_bytes = 0
@@ -407,6 +284,8 @@ class DanbooruImageViewer(ViewerChromeMixin, QWidget):
             self.loading_visible = False
             self.loading_reason = ""
             self.buffer_guard_ms = 280
+            self.has_failed = False
+            self._recovery_attempted = False
 
         @staticmethod
         def _player_state() -> dict:
@@ -418,13 +297,18 @@ class DanbooruImageViewer(ViewerChromeMixin, QWidget):
             return _PlaybackPolicy(autoplay=default_policy.autoplay, muted=player_state["muted"], loop=default_policy.loop)
 
         def setup_widgets(self, parent: QFrame, default_size: QtCore.QSize):
+            from app.GUI.viewer.video_player import (
+                ExternalPlayBarVideoWidget,
+                VideoBufferingIndicator,
+            )
+
             self.frame = QFrame(parent)
             self.frame.setObjectName("DanbooruVideoPanel")
             self.frame.setFixedSize(default_size)
             layout = QVBoxLayout(self.frame)
             layout.setContentsMargins(0, 0, 0, 0)
             layout.setSpacing(0)
-            self.surface = self._VideoWidget(self.frame)
+            self.surface = ExternalPlayBarVideoWidget(self.frame)
             self.surface.setObjectName("DanbooruVideoSurface")
             layout.addWidget(self.surface)
             self.hint_label = QLabel(qtTrId("danbooru.viewer.no_preview"), self.frame)
@@ -433,15 +317,21 @@ class DanbooruImageViewer(ViewerChromeMixin, QWidget):
             self.hint_label.setWordWrap(True)
             self.frame.installEventFilter(self.viewer)
             self.surface.installEventFilter(self.viewer)
-            self.buffering_indicator = _BufferingIndicator(self.frame)
+            self.buffering_indicator = VideoBufferingIndicator(
+                self.frame,
+                default_text=qtTrId("danbooru.viewer.loading"),
+                object_name="DanbooruVideoBufferingIndicator",
+                label_object_name="DanbooruVideoBufferingLabel",
+            )
             self.sync_hint_geometry()
             self.frame.hide()
 
-        def setup_backend(self, play_bar: _BufferedMediaPlayBar):
+        def setup_backend(self, play_bar: t.Any):
             self.surface.bind_external_play_bar(play_bar)
             self.player = self.surface.player
             self.apply_saved_player_state()
             self.player.mediaStatusChanged.connect(self._on_media_status_changed)
+            self.player.errorOccurred.connect(self._on_player_error)
             self.player.positionChanged.connect(self._on_position_changed)
             self.player.durationChanged.connect(self._on_duration_changed)
             self.player.volumeChanged.connect(self._on_volume_changed)
@@ -455,7 +345,7 @@ class DanbooruImageViewer(ViewerChromeMixin, QWidget):
             self.player.setVolume(player_state["volume"])
             self.player.setMuted(player_state["muted"])
 
-        def set_media_visible(self, media_kind: str, play_bar: _BufferedMediaPlayBar, top_bar_spacer: QWidget):
+        def set_media_visible(self, media_kind: str, play_bar: t.Any, top_bar_spacer: QWidget):
             is_video_mode = media_kind == "video" and self.player is not None
             if self.frame is not None:
                 self.frame.setVisible(media_kind == "video")
@@ -485,13 +375,15 @@ class DanbooruImageViewer(ViewerChromeMixin, QWidget):
             self.hint_label.setVisible(visible)
             self.sync_hint_geometry()
 
-        def clear_payload(self, play_bar: t.Optional[_BufferedMediaPlayBar]):
+        def clear_payload(self, play_bar: t.Optional[t.Any]):
             self.source_url = ""
             self.total_bytes = 0
             self.cached_bytes = 0
             self.cached_ratio = 0.0
             self.cache_complete = False
             self.active_segment_index = 0
+            self.has_failed = False
+            self._recovery_attempted = False
             if play_bar is not None:
                 play_bar.setBufferedRatio(0.0)
             self._set_buffering_indicator(False, "")
@@ -517,14 +409,43 @@ class DanbooruImageViewer(ViewerChromeMixin, QWidget):
                 raise RuntimeError("Danbooru viewer video player was not initialized")
             if not self.source_url:
                 raise ValueError(f"Danbooru viewer video source url is required: post_id={post_id}")
+            self.has_failed = False
+            self._recovery_attempted = False
+            self._set_buffering_indicator(True, qtTrId("danbooru.viewer.loading"))
             self.player.setSource(QtCore.QUrl(self.source_url))
             self.apply_saved_player_state()
             if self.policy.autoplay:
                 self.player.play()
             self.refresh_buffering_state(self.viewer._current_media_kind)
 
+        def recover_if_stalled(self) -> bool:
+            """Retry playback once when cache becomes ready after an early stall/failure."""
+            if self.player is None or not self.source_url or self._recovery_attempted:
+                return False
+            player_type = type(self.player)
+            status = self.player.mediaStatus()
+            stalled_states = {
+                getattr(player_type.MediaStatus, "InvalidMedia", None),
+                getattr(player_type.MediaStatus, "StalledMedia", None),
+            }
+            if self.cache_complete:
+                stalled_states.add(getattr(player_type.MediaStatus, "NoMedia", None))
+            if not self.has_failed and status not in stalled_states:
+                if self.policy.autoplay and not self.player.isPlaying() and self.player.duration() > 0:
+                    self.player.play()
+                    return True
+                return False
+            self._recovery_attempted = True
+            self.has_failed = False
+            self.player.setSource(QtCore.QUrl(self.source_url))
+            self.apply_saved_player_state()
+            if self.policy.autoplay:
+                self.player.play()
+            self.refresh_buffering_state(self.viewer._current_media_kind)
+            return True
+
         def set_cache_progress(self, *, cached_bytes: int, total_bytes: int, cached_ratio: float,
-                               active_segment_index: int, complete: bool, play_bar: _BufferedMediaPlayBar):
+                               active_segment_index: int, complete: bool, play_bar: t.Any):
             self.cached_bytes = max(0, int(cached_bytes))
             self.total_bytes = max(0, int(total_bytes))
             self.cached_ratio = max(0.0, min(1.0, float(cached_ratio)))
@@ -545,20 +466,34 @@ class DanbooruImageViewer(ViewerChromeMixin, QWidget):
             danbooru_cfg.save_player(muted=muted)
             self.policy = _PlaybackPolicy(autoplay=self.policy.autoplay, muted=muted, loop=self.policy.loop)
 
+        def _on_player_error(self, _error, _message):
+            if self.player is None or not self.source_url:
+                return
+            self.has_failed = True
+            if self.cache_complete:
+                self.recover_if_stalled()
+
         def _on_media_status_changed(self, status):
             if self.player is None or not self.source_url:
                 return
             player_type = type(self.player)
             end_of_media = getattr(player_type.MediaStatus, "EndOfMedia", None)
+            invalid_media = getattr(player_type.MediaStatus, "InvalidMedia", None)
             loaded_states = {
                 getattr(player_type.MediaStatus, "LoadedMedia", None),
                 getattr(player_type.MediaStatus, "BufferedMedia", None),
             }
+            if status == invalid_media:
+                self.has_failed = True
+                if self.cache_complete:
+                    self.recover_if_stalled()
+                return
             if status == end_of_media and self.policy.loop:
                 self.player.setPosition(0)
                 self.player.play()
                 return
             if status in loaded_states:
+                self.has_failed = False
                 self.hint_label.hide()
                 if self.policy.autoplay:
                     self.player.play()
@@ -583,7 +518,13 @@ class DanbooruImageViewer(ViewerChromeMixin, QWidget):
                 return
             duration_ms = max(0, int(self.player.duration()))
             position_ms = max(0, int(self.player.position()))
-            if duration_ms <= 0 or self.total_bytes <= 0:
+            if duration_ms <= 0:
+                if self.source_url and not self.has_failed:
+                    self._set_buffering_indicator(True, qtTrId("danbooru.viewer.loading"))
+                else:
+                    self._set_buffering_indicator(False, "")
+                return
+            if self.total_bytes <= 0:
                 self._set_buffering_indicator(False, "")
                 return
             playback_ratio = max(0.0, min(1.0, position_ms / duration_ms))
@@ -1086,12 +1027,19 @@ class DanbooruImageViewer(ViewerChromeMixin, QWidget):
     def set_video(self, post_id: int, source_url: str):
         if self.post is None or self.post.post_id != post_id:
             return
+        normalized_url = str(source_url or "")
         self._ensure_video_backend()
         self._show_media_widget("video")
+        if (
+            normalized_url
+            and self.video_mgr.source_url == normalized_url
+            and not self.video_mgr.has_failed
+        ):
+            return
         self.video_mgr.clear_payload(self.playBar)
         self.image_label.setPixmap(QPixmap())
         self.image_hint_label.hide()
-        self.video_mgr.set_video(post_id, source_url)
+        self.video_mgr.set_video(post_id, normalized_url)
         self._settle_viewer_layout()
 
     def paintEvent(self, event):

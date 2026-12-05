@@ -70,6 +70,7 @@ from .settings import (
 from .shortcuts import ViewerKeys, handle_viewer_key
 from .video_proxy import (
     DEFAULT_CONTENT_TYPE,
+    MAX_STARTUP_THRESHOLD_BYTES,
     PROXY_PATH_PREFIX,
     RANGE_PROBE_HEADER,
     STREAM_CHUNK_SIZE,
@@ -90,6 +91,7 @@ __all__ = [
     "FALLBACK_DEFAULT_PIN",
     "FALLBACK_VIEW_RATIO_PERCENT",
     "LEFT_COLUMN_WIDTH",
+    "MAX_STARTUP_THRESHOLD_BYTES",
     "PROXY_PATH_PREFIX",
     "RANGE_PROBE_HEADER",
     "ROW_RATIO",

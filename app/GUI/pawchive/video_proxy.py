@@ -7,10 +7,18 @@
 
 from __future__ import annotations
 
+import asyncio
+from datetime import datetime, timezone
+import logging
+import math
+import re
+import time
 import typing as t
 
-import httpx
 from PySide6 import QtCore
+
+if t.TYPE_CHECKING:
+    import httpx
 
 from app.GUI.viewer import (
     RANGE_PROBE_HEADER,
@@ -21,13 +29,146 @@ from app.GUI.viewer import (
     safe_proxy_url,
 )
 
+_LOG = logging.getLogger(__name__)
+_QUERY_URL_RE = re.compile(r"https?://[^\s'\"<>]+\?[^\s'\"<>]+", re.IGNORECASE)
+
 __all__ = [
     "PawchiveVideoProxy",
     "VideoCacheProgress",
     "build_pawchive_http_client",
+    "is_temp_url_expiring",
     "redacted_error_message",
+    "refresh_attachment_video_url",
     "safe_proxy_url",
 ]
+
+
+def redact_error_text(error: object, *known_urls: str) -> str:
+    """将异常或错误文案中的已知签名 URL 与 query 参数脱敏。"""
+    text = str(error or "")
+    for url in known_urls:
+        if url:
+            text = text.replace(str(url), safe_proxy_url(str(url)))
+    return _QUERY_URL_RE.sub(lambda match: safe_proxy_url(match.group(0)), text)
+
+
+def is_temp_url_expiring(
+    temp_expires: t.Optional[str],
+    *,
+    skew_seconds: float = 60.0,
+) -> bool:
+    """判断签名 ``temp_expires``（ISO-8601 或 Unix 时间戳）是否已过期或临期。"""
+    if temp_expires is None or isinstance(temp_expires, bool):
+        return False
+    expires_ts: t.Optional[float] = None
+    if isinstance(temp_expires, (int, float)):
+        val = float(temp_expires)
+        if math.isfinite(val):
+            expires_ts = val
+    else:
+        text = str(temp_expires).strip()
+        if not text:
+            return False
+        try:
+            val = float(text)
+        except ValueError:
+            iso = f"{text[:-1]}+00:00" if text.endswith(("Z", "z")) else text
+            try:
+                dt = datetime.fromisoformat(iso)
+            except ValueError:
+                return False
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            expires_ts = dt.timestamp()
+        else:
+            if math.isfinite(val):
+                expires_ts = val
+    if expires_ts is None:
+        return False
+    return expires_ts <= time.time() + float(skew_seconds)
+
+
+def refresh_attachment_video_url(
+    post: t.Any,
+    attachment: t.Any,
+    *,
+    service_factory: t.Optional[t.Callable[[], t.Any]] = None,
+) -> t.Optional[str]:
+    """在 worker 线程重新拉取单帖并解析匹配附件的新视频 URL。"""
+    if post is None or attachment is None:
+        return None
+    from core.website.pawchive.service import PawchiveService, resolve_attachment_url
+
+    raw_url = str(getattr(attachment, "temp_url", "") or "")
+    try:
+        service = service_factory() if service_factory is not None else PawchiveService()
+
+        async def _fetch():
+            try:
+                return await service.get_post(
+                    creator_id=post.creator_id,
+                    service=post.service,
+                    creator_name=getattr(post, "creator_name", ""),
+                    post_id=post.post_id,
+                )
+            finally:
+                aclose = getattr(service, "aclose", None)
+                if callable(aclose):
+                    try:
+                        await aclose()
+                    except Exception:  # noqa: BLE001 - 关闭清理失败不覆盖结果
+                        pass
+
+        fresh = asyncio.run(_fetch())
+    except Exception as exc:  # noqa: BLE001 - 刷新失败时脱敏记警告并返回 None
+        _LOG.warning(
+            "pawchive video URL refresh failed post_id=%s path=%s error=%s",
+            getattr(post, "post_id", ""),
+            safe_proxy_url(str(getattr(attachment, "path", "") or "")),
+            redact_error_text(exc, raw_url),
+        )
+        return None
+
+    if fresh is None:
+        return None
+    candidates: list[t.Any] = []
+    fresh_file = getattr(fresh, "file", None)
+    if fresh_file is not None:
+        candidates.append(fresh_file)
+    for extra in getattr(fresh, "attachments", None) or ():
+        if extra is not None and extra not in candidates:
+            candidates.append(extra)
+    if not candidates:
+        attachments_fn = getattr(service, "attachments", None)
+        if callable(attachments_fn):
+            candidates = list(attachments_fn(fresh) or ())
+
+    target_path = str(getattr(attachment, "path", "") or "")
+    target_name = str(getattr(attachment, "name", "") or "")
+    matched = None
+    if target_path:
+        matched = next(
+            (item for item in candidates if str(getattr(item, "path", "") or "") == target_path),
+            None,
+        )
+    if matched is None and target_name:
+        matched = next(
+            (item for item in candidates if str(getattr(item, "name", "") or "") == target_name),
+            None,
+        )
+    if matched is None:
+        return None
+    try:
+        resolved = resolve_attachment_url(matched)
+    except Exception as exc:  # noqa: BLE001
+        _LOG.warning(
+            "pawchive video URL resolve failed post_id=%s path=%s error=%s",
+            getattr(post, "post_id", ""),
+            safe_proxy_url(target_path),
+            redact_error_text(exc, raw_url),
+        )
+        return None
+    return str(resolved) if resolved else None
 
 
 def _upstream_headers() -> dict[str, str]:
@@ -48,8 +189,9 @@ def _upstream_headers() -> dict[str, str]:
     return headers
 
 
-def build_pawchive_http_client() -> httpx.Client:
+def build_pawchive_http_client() -> "httpx.Client":
     """同步 httpx client：与站点其它请求共用代理 / DoH / 证书策略。"""
+    import httpx
     from core import conf as core_conf
     from core import get_httpx_verify
     from core.config.qc import acggr_cfg
@@ -68,7 +210,7 @@ def build_pawchive_http_client() -> httpx.Client:
 
 
 class PawchiveVideoProxy(VideoProxyBase):
-    """pawchive 视频中继：key = 源 URL（一次只播一项）。"""
+    """pawchive 视频中继：key = identity_key（兼容源 URL）。"""
 
     cache_prefix = "pawchive"
 
@@ -76,11 +218,14 @@ class PawchiveVideoProxy(VideoProxyBase):
         self,
         parent: t.Optional[QtCore.QObject] = None,
         *,
-        client_factory: t.Optional[t.Callable[[], httpx.Client]] = None,
+        client_factory: t.Optional[t.Callable[[], "httpx.Client"]] = None,
     ):
         self._client_factory = client_factory or build_pawchive_http_client
-        self._client: t.Optional[httpx.Client] = None
+        self._client: t.Optional["httpx.Client"] = None
         super().__init__(parent)
+
+    def progress_for_key(self, key: str) -> t.Optional[VideoCacheProgress]:
+        return self.progress_for(key)
 
     # ---- 唯一站点差异：怎么发一个上游请求 ----
     def _stream(
@@ -97,7 +242,7 @@ class PawchiveVideoProxy(VideoProxyBase):
         client = self._http_client()
         return _raising_stream(client, url, method=method, headers=merged, timeout=timeout)
 
-    def _http_client(self) -> httpx.Client:
+    def _http_client(self) -> "httpx.Client":
         if self._client is None or self._client.is_closed:
             self._client = self._client_factory()
         return self._client

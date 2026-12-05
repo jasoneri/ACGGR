@@ -11,6 +11,7 @@
   UA/HTTP 常量。视频面/动图面惰性创建。线程纪律：QPixmap/QImage/QMovie 只在主线程构造。
 """
 
+import logging
 import typing as t
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -21,7 +22,6 @@ from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
-    QGraphicsView,
     QHBoxLayout,
     QLabel,
     QSizePolicy,
@@ -38,6 +38,7 @@ from app.GUI.viewer import (
     ImageLoadingIndicator,
     ViewerChromeMixin,
     layout,
+    safe_proxy_url,
     style_viewer_top_bar,
     viewer_image_color,
 )
@@ -320,19 +321,24 @@ class PawchiveZoomCanvas(QWidget):
         event.accept()
 
 
-class _PawchiveVideoManager:
-    """视频面 + 外部 play bar + 本地中继（全部惰性创建）。
+_LOG = logging.getLogger(__name__)
 
-    ``QtMultimedia`` / ``FFmpeg`` 的冷启动只发生在第一次显示视频项时；纯图片会话
-    连 ``VideoWidget`` 都不会构造。视频源走 ``video_proxy``（本地 HTTP 中继），
-    本地文件则直接给 ``QUrl.fromLocalFile``，不绕代理。
-    """
+
+def _redact_error(message: str, *known_urls: str) -> str:
+    from .video_proxy import redact_error_text
+
+    return redact_error_text(message, *known_urls)
+
+
+class _PawchiveVideoManager:
+    """视频面 + 外部缓冲 play bar + 本地中继（全部惰性创建）。"""
 
     def __init__(self, viewer: "PawchiveImageViewer"):
         self.viewer = viewer
         self.frame: t.Optional[QFrame] = None
         self.surface: t.Any = None
         self.hint_label: t.Optional[QLabel] = None
+        self.buffering_indicator: t.Any = None
         self.player: t.Any = None
         self.proxy: t.Any = None
         self._play_bar: t.Any = None
@@ -341,50 +347,31 @@ class _PawchiveVideoManager:
         self._user_paused = False
         self._media_status: t.Any = None
         self._playback_state: t.Any = None
+        self.total_bytes = 0
+        self.cached_bytes = 0
+        self.cached_ratio = 0.0
+        self.cache_complete = False
+        self.active_segment_index = 0
+        self.loading_visible = False
+        self.loading_reason = ""
+        self.buffer_guard_ms = 280
+        self._loading_pending = False
+        self._media_loaded = False
+        self._has_error = False
 
     # ---- 构建 ----
     def setup_widgets(self, parent: QWidget, display_size: QtCore.QSize):
-        from qfluentwidgets.multimedia import VideoWidget
-
-        class _ExternalPlayBarVideoWidget(VideoWidget):
-            """屏蔽自带悬浮 play bar：播控统一由顶栏的共享 play bar 承担。"""
-
-            def __init__(self, surface_parent=None):
-                super().__init__(surface_parent)
-                self._using_external_play_bar = False
-
-            def bind_external_play_bar(self, play_bar):
-                if self._using_external_play_bar and self.playBar is play_bar:
-                    return
-                legacy_play_bar = self.playBar
-                legacy_play_bar.hide()
-                self.playBar = play_bar
-                self._using_external_play_bar = True
-                self.player.setVideoOutput(self.videoItem)
-                legacy_play_bar.deleteLater()
-
-            def enterEvent(self, event):
-                if not self._using_external_play_bar:
-                    super().enterEvent(event)
-
-            def leaveEvent(self, event):
-                if not self._using_external_play_bar:
-                    super().leaveEvent(event)
-
-            def resizeEvent(self, event):
-                if not self._using_external_play_bar:
-                    super().resizeEvent(event)
-                    return
-                QGraphicsView.resizeEvent(self, event)
-                self.videoItem.setSize(QtCore.QSizeF(self.size()))
-                self.fitInView(self.videoItem, Qt.KeepAspectRatio)
+        from app.GUI.viewer.video_player import (
+            ExternalPlayBarVideoWidget,
+            VideoBufferingIndicator,
+        )
 
         self.frame = QFrame(parent)
         self.frame.setObjectName("PawchiveVideoPanel")
         frame_layout = QVBoxLayout(self.frame)
         frame_layout.setContentsMargins(0, 0, 0, 0)
         frame_layout.setSpacing(0)
-        self.surface = _ExternalPlayBarVideoWidget(self.frame)
+        self.surface = ExternalPlayBarVideoWidget(self.frame)
         self.surface.setObjectName("PawchiveVideoSurface")
         self.surface.setFocusPolicy(Qt.NoFocus)
         frame_layout.addWidget(self.surface)
@@ -393,6 +380,12 @@ class _PawchiveVideoManager:
         self.hint_label.setAlignment(Qt.AlignCenter)
         self.hint_label.setWordWrap(True)
         self.hint_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.buffering_indicator = VideoBufferingIndicator(
+            self.frame,
+            default_text=_tr_or("pawchive.viewer.loading", "Loading…"),
+            object_name="PawchiveVideoBufferingIndicator",
+            label_object_name="PawchiveVideoBufferingLabel",
+        )
         self.frame.hide()
         self.set_display_size(display_size)
 
@@ -406,30 +399,114 @@ class _PawchiveVideoManager:
         self._playback_state = QMediaPlayer.PlaybackState
         self.player.mediaStatusChanged.connect(self._on_media_status_changed)
         self.player.errorOccurred.connect(self._on_player_error)
-        # 预览默认静音自动播放：与 danbooru 浮窗同一套预览策略。
+        self.player.positionChanged.connect(self._on_position_changed)
+        self.player.durationChanged.connect(self._on_duration_changed)
         self.player.setVolume(30)
         self.player.setMuted(True)
 
     # ---- 源管理 ----
-    def set_source(self, identity_key: str, source_url: str) -> bool:
+    def register_video_url(
+        self,
+        identity_key: str,
+        source_url: str,
+        *,
+        url_refresher: t.Optional[t.Callable[[t.Any, str], t.Optional[str]]] = None,
+    ) -> str:
+        """登记视频源（本地文件直返 file://，远程走带 identity_key 的本地中继）。"""
         local_path = _local_media_path(source_url)
         if local_path is not None:
-            media_url = QtCore.QUrl.fromLocalFile(local_path)
-            self._active_source_url = str(source_url)
-        else:
-            self._active_source_url = _strip_query(source_url)
-            try:
-                media_url = QtCore.QUrl(self._ensure_proxy().register_source(source_url))
-            except Exception:  # noqa: BLE001 - 中继起不来时给占位，不炸浮窗
-                self._active_key = ""
-                self.set_hint(_tr_or("pawchive.card.preview_error", "Preview failed"), visible=True)
-                return False
-        self._active_key = str(identity_key)
+            return QtCore.QUrl.fromLocalFile(local_path).toString()
+        return self._ensure_proxy().register_source(
+            source_url, key=str(identity_key), url_refresher=url_refresher
+        )
+
+    def apply_video_url(self, identity_key: str, playback_url: str) -> bool:
+        """将已登记的回放 URL 喂给 QMediaPlayer；异常必记日志并通知用户。"""
+        url_text = str(playback_url or "").strip()
+        if not url_text or self.player is None:
+            _LOG.error(
+                "pawchive video apply skipped key=%s player_ready=%s url_present=%s",
+                identity_key,
+                self.player is not None,
+                bool(url_text),
+            )
+            self._fail_video_state(_tr_or("pawchive.card.preview_error", "Preview failed"))
+            return False
+        key = str(identity_key)
+        self._active_key = key
+        if not self._active_source_url:
+            self._active_source_url = _strip_query(url_text)
         self._user_paused = False
-        self.set_hint(_tr_or("pawchive.viewer.loading", "Loading…"), visible=True)
-        self.player.setSource(media_url)
-        self.player.play()
+        self._has_error = False
+        self._media_loaded = False
+        self._loading_pending = True
+        if self.hint_label is not None:
+            self.hint_label.hide()
+        self._set_buffering_indicator(True, _tr_or("pawchive.viewer.loading", "Loading…"))
+        try:
+            local_path = _local_media_path(url_text)
+            media_url = (
+                QtCore.QUrl.fromLocalFile(local_path)
+                if local_path is not None
+                else QtCore.QUrl(url_text)
+            )
+            if self.proxy is not None:
+                getter = getattr(self.proxy, "progress_for_key", None) or getattr(
+                    self.proxy, "progress_for", None
+                )
+                progress = getter(key) if callable(getter) else None
+                if progress is not None:
+                    self._on_cache_progress(progress)
+            self.player.setSource(media_url)
+            self.player.play()
+        except Exception:  # noqa: BLE001 - 记录完整堆栈并通知用户，绝不静默吞错
+            _LOG.exception(
+                "pawchive apply_video_url failed key=%s url=%s",
+                key,
+                safe_proxy_url(url_text),
+            )
+            self._fail_video_state(_tr_or("pawchive.card.preview_error", "Preview failed"))
+            return False
+        self.refresh_buffering_state()
         return True
+
+    def set_source(
+        self,
+        identity_key: str,
+        source_url: str,
+        *,
+        url_refresher: t.Optional[t.Callable[[t.Any, str], t.Optional[str]]] = None,
+    ) -> bool:
+        """同步回退入口：先登记源再应用到播放器。"""
+        self._active_source_url = (
+            str(source_url)
+            if _local_media_path(source_url) is not None
+            else _strip_query(source_url)
+        )
+        try:
+            playback_url = self.register_video_url(
+                identity_key, source_url, url_refresher=url_refresher
+            )
+        except Exception:  # noqa: BLE001 - 中继起不来时留痕并提示用户
+            _LOG.exception(
+                "pawchive video register failed key=%s url=%s",
+                identity_key,
+                safe_proxy_url(source_url),
+            )
+            self._fail_video_state(_tr_or("pawchive.card.preview_error", "Preview failed"))
+            return False
+        return self.apply_video_url(identity_key, playback_url)
+
+    def begin_loading(self, identity_key: str):
+        self._active_key = str(identity_key or "")
+        self._active_source_url = ""
+        self._user_paused = False
+        self._has_error = False
+        self._media_loaded = False
+        self._loading_pending = True
+        if self.hint_label is not None:
+            self.hint_label.hide()
+        self._set_buffering_indicator(True, _tr_or("pawchive.viewer.loading", "Loading…"))
 
     def toggle_playback(self) -> bool:
         if self.player is None or not self._active_key:
@@ -442,18 +519,32 @@ class _PawchiveVideoManager:
             self._user_paused = False
         return True
 
-    def stop_playback(self):
-        """停播并清源：换项 / 隐藏 / 关闭都走这里。"""
-        # 先摘活动键再 stop/setSource：QMediaPlayer 可能同步回发
-        # Loaded/Buffered 状态，若键还在就会把刚停下的播放器又 play() 回去。
+    def clear_payload(self, play_bar: t.Any = None):
+        """停播并清源与缓冲状态：换项 / 隐藏 / 关闭都走这里。"""
+        # 先摘活动键再 stop/setSource，避免同步状态回调把播放器重新拉起。
         self._active_key = ""
         self._active_source_url = ""
         self._user_paused = False
+        self._loading_pending = False
+        self._media_loaded = False
+        self._has_error = False
+        self.total_bytes = 0
+        self.cached_bytes = 0
+        self.cached_ratio = 0.0
+        self.cache_complete = False
+        self.active_segment_index = 0
+        bar = play_bar if play_bar is not None else self._play_bar
+        if bar is not None:
+            bar.setBufferedRatio(0.0)
+        self._set_buffering_indicator(False, "")
         if self.player is not None:
             self.player.stop()
             self.player.setSource(QtCore.QUrl())
         if self.hint_label is not None:
             self.hint_label.hide()
+
+    def stop_playback(self):
+        self.clear_payload(self._play_bar)
 
     def shutdown(self):
         self.stop_playback()
@@ -481,9 +572,13 @@ class _PawchiveVideoManager:
         self.sync_hint_geometry()
 
     def sync_hint_geometry(self):
-        if self.frame is None or self.hint_label is None:
+        if self.frame is None:
             return
-        self.hint_label.setGeometry(0, 0, self.frame.width(), self.frame.height())
+        w, h = self.frame.width(), self.frame.height()
+        if self.hint_label is not None:
+            self.hint_label.setGeometry(0, 0, w, h)
+        if self.buffering_indicator is not None:
+            self.buffering_indicator.setGeometry(0, 0, w, h)
 
     def set_hint(self, text: str, *, visible: bool = True):
         if self.hint_label is None:
@@ -497,6 +592,68 @@ class _PawchiveVideoManager:
     def is_click_target(self, obj) -> bool:
         return obj is self.frame or obj is self.surface
 
+    # ---- 缓存进度与缓冲指示 ----
+    def set_cache_progress(
+        self,
+        *,
+        cached_bytes: int,
+        total_bytes: int,
+        cached_ratio: float,
+        active_segment_index: int,
+        complete: bool,
+        play_bar: t.Any = None,
+    ):
+        self.cached_bytes = max(0, int(cached_bytes))
+        self.total_bytes = max(0, int(total_bytes))
+        self.cached_ratio = max(0.0, min(1.0, float(cached_ratio)))
+        self.active_segment_index = max(0, int(active_segment_index))
+        self.cache_complete = bool(complete)
+        bar = play_bar if play_bar is not None else self._play_bar
+        if bar is not None:
+            bar.setBufferedRatio(self.cached_ratio)
+        self.refresh_buffering_state()
+
+    def _set_buffering_indicator(self, visible: bool, reason: str):
+        self.loading_visible = bool(visible)
+        self.loading_reason = str(reason or "")
+        if self.buffering_indicator is None:
+            return
+        self.buffering_indicator.setActive(
+            self.loading_visible,
+            self.loading_reason or _tr_or("pawchive.viewer.loading", "Loading…"),
+        )
+
+    def refresh_buffering_state(self, media_kind: t.Optional[str] = None):
+        kind = self.viewer._current_media_kind if media_kind is None else media_kind
+        if kind != "video" or self.player is None or self._has_error:
+            self._set_buffering_indicator(False, "")
+            return
+        duration_ms = max(0, int(self.player.duration()))
+        position_ms = max(0, int(self.player.position()))
+        if duration_ms > 0 and self.total_bytes > 0:
+            playback_ratio = max(0.0, min(1.0, position_ms / duration_ms))
+            projected_ratio = min(
+                1.0, playback_ratio + (self.buffer_guard_ms / max(1, duration_ms))
+            )
+            waiting = (not self.cache_complete) and projected_ratio >= self.cached_ratio
+            self._set_buffering_indicator(waiting, "Buffering..." if waiting else "")
+            return
+        if self._loading_pending and not self._media_loaded:
+            self._set_buffering_indicator(
+                True, _tr_or("pawchive.viewer.loading", "Loading…")
+            )
+            return
+        self._set_buffering_indicator(False, "")
+
+    def _fail_video_state(self, message: str, *, clear_active_key: bool = True):
+        if clear_active_key:
+            self._active_key = ""
+        self._has_error = True
+        self._loading_pending = False
+        self._set_buffering_indicator(False, "")
+        self.viewer.show_error_infobar(message)
+        self.set_hint(message, visible=True)
+
     # ---- 播放器回调 ----
     def _ensure_proxy(self):
         if self.proxy is not None:
@@ -504,31 +661,120 @@ class _PawchiveVideoManager:
         from .video_proxy import PawchiveVideoProxy
 
         self.proxy = PawchiveVideoProxy(self.viewer)
+        self.proxy.cache_progress.connect(self._on_cache_progress)
+        self.proxy.cache_ready.connect(self._on_cache_ready)
         self.proxy.request_failed.connect(self._on_proxy_failed)
         return self.proxy
+
+    def _matches_active_key(self, key: object) -> bool:
+        if not self._active_key:
+            return False
+        key_str = str(key or "")
+        if key_str == self._active_key:
+            return True
+        if self._active_source_url and _strip_query(key_str) == self._active_source_url:
+            return True
+        return False
+
+    def _on_cache_progress(self, progress: t.Any):
+        if progress is None:
+            return
+        if not self._matches_active_key(getattr(progress, "post_id", "")):
+            return
+        self.set_cache_progress(
+            cached_bytes=int(getattr(progress, "cached_bytes", 0) or 0),
+            total_bytes=int(getattr(progress, "total_bytes", 0) or 0),
+            cached_ratio=float(getattr(progress, "cached_ratio", 0.0) or 0.0),
+            active_segment_index=int(getattr(progress, "active_segment_index", 0) or 0),
+            complete=bool(getattr(progress, "complete", False)),
+            play_bar=self._play_bar,
+        )
+
+    def _on_cache_ready(self, key: object):
+        if self.proxy is None or not self._matches_active_key(key):
+            return
+        getter = getattr(self.proxy, "progress_for_key", None) or getattr(
+            self.proxy, "progress_for", None
+        )
+        progress = getter(key) if callable(getter) else None
+        if progress is not None:
+            self._on_cache_progress(progress)
+
+    def _on_position_changed(self, _position_ms: int = 0):
+        self.refresh_buffering_state()
+
+    def _on_duration_changed(self, _duration_ms: int = 0):
+        self.refresh_buffering_state()
 
     def _on_media_status_changed(self, status):
         if self.player is None or not self._active_key:
             return
-        if status in (self._media_status.LoadedMedia, self._media_status.BufferedMedia):
-            self.hint_label.hide()
-            if not self._user_paused and self.player.playbackState() != self._playback_state.PlayingState:
+        loaded_states = (
+            getattr(self._media_status, "LoadedMedia", None),
+            getattr(self._media_status, "BufferedMedia", None),
+        )
+        buffering_states = (
+            getattr(self._media_status, "LoadingMedia", None),
+            getattr(self._media_status, "BufferingMedia", None),
+            getattr(self._media_status, "StalledMedia", None),
+        )
+        invalid_state = getattr(self._media_status, "InvalidMedia", None)
+        if status in loaded_states:
+            self._media_loaded = True
+            self._loading_pending = False
+            if self.hint_label is not None:
+                self.hint_label.hide()
+            if (
+                not self._user_paused
+                and self.player.playbackState()
+                != getattr(self._playback_state, "PlayingState", None)
+            ):
                 self.player.play()
+            self.refresh_buffering_state()
             return
-        if status == self._media_status.InvalidMedia:
-            self.set_hint(_tr_or("pawchive.card.preview_error", "Preview failed"), visible=True)
+        if status in buffering_states:
+            self._media_loaded = False
+            self._loading_pending = True
+            self.refresh_buffering_state()
+            return
+        if status == invalid_state:
+            _LOG.error("pawchive video invalid media key=%s", self._active_key)
+            self._fail_video_state(
+                _tr_or("pawchive.card.preview_error", "Preview failed"),
+                clear_active_key=False,
+            )
 
-    def _on_player_error(self, _error, _message):
+    def _on_player_error(self, error, message):
         if not self._active_key:
             return
-        self.set_hint(_tr_or("pawchive.card.preview_error", "Preview failed"), visible=True)
+        redacted = _redact_error(str(message or ""), self._active_source_url)
+        _LOG.error(
+            "pawchive player error key=%s error=%s detail=%s",
+            self._active_key,
+            error,
+            redacted,
+        )
+        self._fail_video_state(
+            _tr_or("pawchive.card.preview_error", "Preview failed"),
+            clear_active_key=False,
+        )
 
-    def _on_proxy_failed(self, source_url: str, _message: str):
-        if not self._active_key:
+    def _on_proxy_failed(self, key: object, message: str):
+        if not self._matches_active_key(key):
             return
-        if source_url and self._active_source_url and source_url != self._active_source_url:
-            return
-        self.set_hint(_tr_or("pawchive.card.preview_error", "Preview failed"), visible=True)
+        redacted = _redact_error(str(message or ""), self._active_source_url)
+        _LOG.error(
+            "pawchive video proxy failed key=%s source_url=%s error=%s",
+            self._active_key,
+            safe_proxy_url(self._active_source_url),
+            redacted,
+        )
+        msg = _tr_or("pawchive.card.preview_error", "Preview failed")
+        if redacted:
+            first_line = redacted.splitlines()[0].strip()
+            if first_line:
+                msg = f"{msg}: {first_line}"
+        self._fail_video_state(msg, clear_active_key=False)
 
 
 def _strip_query(url: str) -> str:
@@ -785,9 +1031,9 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
         """第一个视频项出现时才建视频面/play bar（图片会话不付 FFmpeg 冷启动）。"""
         if self._video_backend_ready:
             return
-        from qfluentwidgets.multimedia import SimpleMediaPlayBar
+        from app.GUI.viewer.video_player import BufferedMediaPlayBar
 
-        self.playBar = SimpleMediaPlayBar(self._play_bar_host)
+        self.playBar = BufferedMediaPlayBar(self._play_bar_host)
         self.playBar.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         host_layout = QHBoxLayout(self._play_bar_host)
         host_layout.setContentsMargins(0, 0, 0, 0)
@@ -806,12 +1052,28 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
             self.video_mgr.frame,
             self.video_mgr.surface,
             self.video_mgr.hint_label,
+            self.video_mgr.buffering_indicator,
             self.playBar,
         ):
             if widget is not None:
                 widget.setFocusPolicy(Qt.NoFocus)
+        self.playBar.apply_theme()
         self._video_backend_ready = True
         self._update_top_bar_height()
+
+    def ensure_video_proxy(self):
+        """在 GUI 线程确保 PawchiveVideoProxy 存在（register_source 线程安全）。"""
+        return self.video_mgr._ensure_proxy()
+
+    def apply_video_source(self, identity_key: str, playback_url: str) -> bool:
+        """在主线程应用异步解析好的视频回放 URL。"""
+        if self._current_media_kind != "video":
+            return False
+        if not identity_key or identity_key != self._current_key:
+            return False
+        self._ensure_video_backend()
+        self._video_item_key = str(identity_key)
+        return self.video_mgr.apply_video_url(identity_key, playback_url)
 
     def _show_media_widget(self, media_kind: str):
         self._current_media_kind = media_kind
@@ -836,9 +1098,8 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
         media_url = PawchiveViewerSource.media_url(item.attachment)
         if not media_url:
             self._video_item_key = ""
-            self.video_mgr.set_hint(
-                _tr_or("pawchive.download.no_url", "No download url"), visible=True
-            )
+            msg = _tr_or("pawchive.download.no_url", "No download url")
+            self.video_mgr._fail_video_state(msg)
             return
         self._video_item_key = item.identity_key
         if not self.video_mgr.set_source(item.identity_key, media_url):
@@ -863,12 +1124,11 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
         downloaded: bool = False,
         author_name: str = "",
         source_size: t.Optional[QtCore.QSize] = None,
+        defer_video_load: bool = False,
     ) -> None:
         """换项入口：复位缩放、重填信息栏、清空画面、置 LOADING。
 
-        ``source_size``：**已经知道**的真实像素尺寸（本地缓存/预取项的文件头探针
-        结果）。给了它，首帧就是最终 fit 尺寸，不会先出现占位窗口再跳；拿不到
-        （冷开、要走网络）就留 ``None``，退回占位 + 解码后 fit 的既有路径。
+        ``source_size``：已知的真实像素尺寸；缺失时退回占位与解码后 fit。
         """
         self._geometry_revision += 1  # 换项即作废上一遍 settle
         self._item = item
@@ -904,7 +1164,11 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
         media_kind = "video" if PawchiveViewerSource.is_video_attachment(item.attachment) else "image"
         self._show_media_widget(media_kind)
         if media_kind == "video":
-            self._load_video_item(item)
+            if defer_video_load:
+                self._video_item_key = str(item.identity_key or "")
+                self.video_mgr.begin_loading(self._video_item_key)
+            else:
+                self._load_video_item(item)
         else:
             self.set_loading(True)
         self._apply_canvas_size(self._canvas_size())
@@ -1102,15 +1366,13 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
         self.show_status_hint(text)
 
     def set_loading(self, active: bool) -> None:
-        """图像加载态：显示/停止居中进度条（R6：不再用文字 label）。
-
-        视频的缓冲提示仍归 video_mgr（它不是图像静态区，且带原因文字）。
-        """
+        """图像与视频加载态：驱动居中进度指示器。"""
         if self._current_media_kind == "video":
-            self.video_mgr.set_hint(
-                _tr_or("pawchive.viewer.loading", "Loading…") if active else "",
-                visible=bool(active),
-            )
+            if active:
+                self.video_mgr.begin_loading(self._current_key)
+            else:
+                self.video_mgr._loading_pending = False
+                self.video_mgr._set_buffering_indicator(False, "")
             return
         self.image_loading_indicator.setActive(bool(active))
         if active:
@@ -1141,6 +1403,8 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
         self.set_loading(False)
         if self._current_media_kind == "video":
             if text:
+                self.video_mgr._has_error = True
+                self.show_error_infobar(text)
                 self.video_mgr.set_hint(text, visible=True)
             return
         if text:
@@ -1150,6 +1414,10 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
         """403：走 viewer 自己的 InfoBar（parent=self），不在图像区留文字。"""
         text = _tr_or("pawchive.error.blocked", "Request blocked")
         if self._current_media_kind == "video":
+            self.video_mgr._has_error = True
+            self.video_mgr._loading_pending = False
+            self.video_mgr._set_buffering_indicator(False, "")
+            self.show_error_infobar(text)
             self.video_mgr.set_hint(text, visible=True)
             return
         self.set_loading(False)

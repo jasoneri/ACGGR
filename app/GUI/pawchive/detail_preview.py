@@ -25,10 +25,18 @@ from ui.async_task import AsyncTaskManager
 
 from .post_adapter import CardKey
 from .preview_loader import is_animated_image, probe_image_size
+from .video_proxy import (
+    is_temp_url_expiring,
+    redact_error_text,
+    redacted_error_message,
+    refresh_attachment_video_url,
+    safe_proxy_url,
+)
 from .viewer import (
     PawchiveImageViewer,
     PawchiveViewerItem,
     PawchiveViewerSource,
+    _local_media_path,
 )
 from app.GUI.viewer.image_pipeline import decode_scaled, throughput_of
 
@@ -423,12 +431,15 @@ class PawchiveViewerController(QtCore.QObject):
         # 字节已在本地缓存（预取/上一次看过的动图）时，先探尺寸再开窗：
         # ``show_item(source_size=...)`` 会让**首帧**就是最终 fit 尺寸，不出现占位
         # 窗口。raw 不在缓存里（冷开、要走网络）就传 None，退回占位 + 解码后 fit。
-        self.viewer.show_item(
-            item,
-            downloaded=self._is_downloaded(item),
-            author_name=author_name,
-            source_size=self._probe_cached_size(item.identity_key),
-        )
+        is_video = PawchiveViewerSource.is_video_attachment(item.attachment)
+        show_kwargs: dict[str, t.Any] = {
+            "downloaded": self._is_downloaded(item),
+            "author_name": author_name,
+            "source_size": self._probe_cached_size(item.identity_key),
+        }
+        if is_video:
+            show_kwargs["defer_video_load"] = True
+        self.viewer.show_item(item, **show_kwargs)
         # 0 网络首帧：把网格里已有的缩略图先贴上（不写缓存/不改尺寸链），
         # 后台的 preview/original 到达后再无缝替换。
         self._seed_from_card(item)
@@ -507,15 +518,10 @@ class PawchiveViewerController(QtCore.QObject):
 
     # ---- 取图 ----
     def _render_item(self, item: PawchiveViewerItem) -> None:
-        """按 ``kind`` 分派：image 取图，archive/unknown 给提示（不取图）。
-
-        **视频先短路**：mp4/webm 由 ``show_item`` → ``_load_video_item`` 交给
-        QtMultimedia 播放；绝不能落到下面的图片 ``resolve()`` 分支——那里对视频
-        恒返回 ``None``，会覆盖播放面并弹「仅可下载 / 无 URL」，这就是
-        "mp4 点开只看到报错"的根因。
-        """
+        """按媒体类型分派：video 异步解析登记，image 取图，archive 提示不可看。"""
         key = item.identity_key
         if PawchiveViewerSource.is_video_attachment(item.attachment):
+            self._load_video_item(item)
             self._prefetch_neighbours(item)
             return
         cached_raw = self._raw_cache.get(key)
@@ -572,6 +578,97 @@ class PawchiveViewerController(QtCore.QObject):
             return
         self._fetch_item(item, source)
         self._prefetch_neighbours(item)
+
+    def _load_video_item(self, item: PawchiveViewerItem) -> None:
+        """GUI 线程确保 proxy 实例存在，worker 线程解析/刷新并注册视频源。"""
+        proxy = self.viewer.ensure_video_proxy()
+        generation = self._generation
+        key = item.identity_key
+        service_factory = self._service_factory
+
+        def task() -> str:
+            media_url = PawchiveViewerSource.media_url(item.attachment)
+            local_path = _local_media_path(media_url or "")
+            if local_path is not None:
+                return QtCore.QUrl.fromLocalFile(local_path).toString()
+            if not media_url or is_temp_url_expiring(
+                getattr(item.attachment, "temp_expires", None)
+            ):
+                refreshed = refresh_attachment_video_url(
+                    item.post, item.attachment, service_factory=service_factory
+                )
+                media_url = refreshed or media_url
+            if not media_url:
+                raise ValueError("no_url")
+            refresher = (
+                lambda _k, _u, p=item.post, a=item.attachment: refresh_attachment_video_url(
+                    p, a, service_factory=service_factory
+                )
+            )
+            try:
+                return proxy.register_source(media_url, key=key, url_refresher=refresher)
+            except Exception as exc:  # noqa: BLE001 - 脱敏后抛出，防签名 URL 进日志
+                sanitized = redact_error_text(
+                    redacted_error_message(exc, media_url), media_url
+                )
+                raise RuntimeError(sanitized or type(exc).__name__) from None
+
+        self._task_mgr.execute_simple_task(
+            task,
+            success_callback=lambda playback_url, _item=item, _gen=generation: self._on_video_ready(
+                _item, _gen, playback_url
+            ),
+            error_callback=lambda message, _item=item, _gen=generation: self._on_video_failed(
+                _item, _gen, message
+            ),
+            show_success_info=False,
+            show_error_info=False,
+            show_tooltip=False,
+            task_id=f"pawchive-video-{key}",
+        )
+
+    def _on_video_ready(
+        self, item: PawchiveViewerItem, generation: int, playback_url: str
+    ) -> None:
+        if (
+            generation != self._generation
+            or self._item is None
+            or self._item.identity_key != item.identity_key
+        ):
+            return
+        self.viewer.apply_video_source(item.identity_key, str(playback_url or ""))
+
+    def _on_video_failed(
+        self, item: PawchiveViewerItem, generation: int, message: str
+    ) -> None:
+        if (
+            generation != self._generation
+            or self._item is None
+            or self._item.identity_key != item.identity_key
+        ):
+            return
+        raw_url = str(PawchiveViewerSource.media_url(item.attachment) or "")
+        redacted = redact_error_text(str(message or ""), raw_url)
+        _LOG.error(
+            "pawchive video load failed key=%s error=%s",
+            item.identity_key,
+            redacted,
+        )
+        self.viewer.set_loading(False)
+        lower = redacted.lower()
+        if "no_url" in lower:
+            display = _tr_or("pawchive.download.no_url", "No download url")
+        elif "403" in lower or "blocked" in lower:
+            display = _tr_or("pawchive.error.blocked", "Request blocked")
+        else:
+            display = _tr_or("pawchive.card.preview_error", "Preview failed")
+        self._report_viewer_error(item.identity_key, display)
+        video_mgr = getattr(self.viewer, "video_mgr", None)
+        if video_mgr is not None:
+            if hasattr(video_mgr, "_has_error"):
+                video_mgr._has_error = True
+            if hasattr(video_mgr, "set_hint"):
+                video_mgr.set_hint(display, visible=True)
 
     def _schedule_fetch(self, item: PawchiveViewerItem, generation: int, starter: t.Callable[[], None]) -> None:
         """快速连翻时延迟 300ms 再发请求；正常节奏（上一项 >300ms）立即发。

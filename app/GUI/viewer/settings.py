@@ -40,7 +40,7 @@ _VIEWER_I18N_KEYS = (
 #: **只在 store 完全不提供该 key 时**使用的回落值。正常路径下的默认值不在这里：
 #: 它由 ``DanbooruConfig.view_ratio`` 这个 ConfigItem 的出厂默认决定（当前来自
 #: conf 的 ``view_ratio``，``_default_danbooru_view_ratio()`` 里 ``or 65`` 只是
-#: 这条链的兜底），区间由 RangeValidator(30, 85) 约束。这里的 65 与 pawchive
+#: 这条链的兜底），区间由 RangeValidator(30, 100) 约束。这里的 65 与 pawchive
 #: 旧私有常量一致，仅为"store 缺 key 也不至于算出 0% 面积"这一种退化情形。
 FALLBACK_VIEW_RATIO_PERCENT = 65
 #: 同上：viewer 默认置顶的回落值（danbooru 与 pawchive 旧默认都是 True）。
