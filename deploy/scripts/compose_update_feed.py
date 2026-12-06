@@ -1,15 +1,15 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""Compose the update feed shipped on the permanent ``updater`` release tag.
+"""Compose the update feed shipped on the permanent ``pyapp-updater`` release tag.
 
-Shipped clients poll one fixed URL (releases/download/updater/update.json): a versioned asset
+Shipped clients poll one fixed URL (releases/download/pyapp-updater/update.json): a versioned asset
 would move with every tag, and releases/latest skips prereleases / serves stale JSON when a
 release lacks assets. One fixed tag makes the URL stable, the feed rewritable atomically
 (--clobber), and a rollback a one-file upload.
 
 Usage:
-    python deploy/scripts/compose_update_feed.py --tag v0.2.0 --body-file body.md --output update.json
-    python deploy/scripts/compose_update_feed.py --tag v0.2.0 --body "notes" --dry-run
+    python deploy/scripts/compose_update_feed.py --tag pyapp-v0.1.0 --body-file body.md --output update.json
+    python deploy/scripts/compose_update_feed.py --tag pyapp-v0.1.0 --body "notes" --dry-run
 
 stdlib-only on purpose: it runs on a bare ``python`` in Actions before deps are installed.
 """
@@ -23,9 +23,10 @@ import re
 import sys
 
 #: Same tag shape the client's parser accepts, so a feed can never advertise a
-#: version the app would refuse to compare (``v0.2.0``, ``0.2.0-beta``, ``1.0``).
+#: version the app would refuse to compare (``pyapp-v0.1.0``, ``v0.1.0``, ``0.2.0-beta``).
+TAG_PREFIX = "pyapp-"
 TAG_RE = re.compile(
-    r"""^v?\d+(?:\.\d+)*
+    r"""^(?:pyapp-)?v?\d+(?:\.\d+)*
     (?:[-_.]?(?:a|b|c|rc|alpha|beta|pre|preview|dev|post)[-_.]?\d*)?
     $""",
     re.IGNORECASE | re.VERBOSE,
@@ -36,12 +37,15 @@ PRE_TOKEN_RE = re.compile(r"(?:a|b|c|rc|alpha|beta|pre|preview|dev)[-_.]?\d*$", 
 def normalize_tag(tag: str) -> str:
     raw = str(tag or "").strip()
     if not raw or not TAG_RE.match(raw):
-        raise SystemExit(f"invalid tag: {tag!r} (expected vX.Y.Z[-pre])")
+        raise SystemExit(f"invalid tag: {tag!r} (expected pyapp-vX.Y.Z[-pre])")
     return raw
 
 
 def version_of(tag: str) -> str:
-    return normalize_tag(tag).lstrip("vV")
+    raw = normalize_tag(tag)
+    if raw.lower().startswith(TAG_PREFIX):
+        raw = raw[len(TAG_PREFIX):]
+    return raw.lstrip("vV")
 
 
 def channel_of(tag: str) -> str:
@@ -97,7 +101,7 @@ def normalize_published_at(value: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Compose the updater feed JSON.")
-    parser.add_argument("--tag", required=True, help="release tag, e.g. v0.2.0 or v0.2.0-beta")
+    parser.add_argument("--tag", required=True, help="release tag, e.g. pyapp-v0.1.0 or pyapp-v0.1.0-beta")
     parser.add_argument("--body-file", help="file with the release body (markdown)")
     parser.add_argument("--body", help="release body passed inline")
     parser.add_argument("--body-stdin", action="store_true", help="read the release body from stdin")

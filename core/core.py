@@ -24,7 +24,7 @@ def sanitize_for_path(name: str) -> str:
 class ManagedAsset:
     """托管 preset 下载源 (GitHub preset 主源，ImgBed res 兜底)。
 
-    ``UPDATER_CHANNEL_ASSETS`` 里的资产（pawchive.db）单源走本仓 ``updater`` release，
+    ``UPDATER_CHANNEL_ASSETS`` 里的资产（pawchive.db）单源走本仓 ``pyapp-updater`` release，
     不回落 ComicGUISpider preset / ImgBed。
     """
 

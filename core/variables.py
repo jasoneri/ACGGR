@@ -7,10 +7,10 @@ file through ``[tool.hatch.version] path = "core/variables.py"``, so the built
 wheel, runtime and UI resolve the same value without a second copy.
 """
 
-__version__ = "0.2.0-beta.0"
+__version__ = "0.1.1"
 
 APP_NAME = "acggr"
-# Window title, e.g. ``ACGGR-py v0.1.0``. ``-py`` is the distribution suffix from
+# Window title, e.g. ``ACGGR-py v0.1.1``. ``-py`` is the distribution suffix from
 # ``pyproject.toml`` (``[project].name = "acggr-py"``); both halves are derived so
 # a version bump never leaves a stale number hard-coded in the title.
 APP_TITLE = f"{APP_NAME.upper()}-py v{__version__}"
@@ -35,10 +35,10 @@ JSONERI_PALACES_PROBE_API_URL = "https://jps.101114105.xyz"
 
 # aria2 bootstrap download sources (GitHub preset primary + ImgBed fallback).
 GITHUB_PRESET_BASE = "https://github.com/jasoneri/ComicGUISpider/releases/download/preset"
-# Rolling runtime assets owned by this repo's own permanent ``updater`` release
-# (single source: no ComicGUISpider preset / ImgBed fallback). ``GITHUB_PRESET_BASE``
-# above stays for the aria2 bootstrap assets and index.html.
-ACGGR_UPDATER_RELEASE_BASE = "https://github.com/jasoneri/ACGGR/releases/download/updater"
+# Rolling runtime assets owned by this repo's permanent ``pyapp-updater``
+# release (single source: no ComicGUISpider preset / ImgBed fallback).
+# ``GITHUB_PRESET_BASE`` above stays for the aria2 bootstrap assets and index.html.
+ACGGR_UPDATER_RELEASE_BASE = "https://github.com/jasoneri/ACGGR/releases/download/pyapp-updater"
 UPDATER_CHANNEL_ASSETS = frozenset({"pawchive.db"})
 ASSETS_FALLBACK = "https://img-cgs.101114105.xyz/file/res"
 IMGBED_ASSET_OBJECTS = {

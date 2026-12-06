@@ -1,11 +1,11 @@
 name: Refresh pawchive.db
 
 # Weekly rebuild of the prebuilt pawchive author database, published as a rolling
-# asset on the permanent `updater` release. Shipped clients read ONE fixed URL
+# asset on the permanent `pyapp-updater` release. Shipped clients read ONE fixed URL
 # (single source, no fallback):
-#   https://github.com/<repo>/releases/download/updater/pawchive.db
+#   https://github.com/<repo>/releases/download/pyapp-updater/pawchive.db
 #
-# The `updater` release is shared with `publish-update-feed.yml` (update.json):
+# The `pyapp-updater` release is shared with `publish-update-feed.yml` (update.json):
 # this workflow only ever creates it when missing and clobbers `pawchive.db`;
 # it never deletes or recreates the release.
 on:
@@ -26,6 +26,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          ref: pyapp
           fetch-depth: 1
 
       - name: Set up uv
@@ -104,15 +105,16 @@ jobs:
           print(f"quality gate ok: rows={rows} size={size}")
           PY
 
-      - name: Ensure the permanent updater release exists
+      - name: Ensure the permanent pyapp-updater release exists
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if ! gh release view updater >/dev/null 2>&1; then
-            gh release create updater \
-              --title "updater" \
-              --notes "Machine-readable update feed and rolling runtime assets for shipped clients. Do not delete." \
+          if ! gh release view pyapp-updater >/dev/null 2>&1; then
+            gh release create pyapp-updater \
+              --target pyapp \
+              --title "pyapp-updater" \
+              --notes "Machine-readable update feed and rolling runtime assets for acggr-py (pyapp). Do not delete." \
               --latest=false
           fi
 
@@ -121,12 +123,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh release upload updater "$RUNNER_TEMP/pawchive.db" --clobber
+          gh release upload pyapp-updater "$RUNNER_TEMP/pawchive.db" --clobber
 
       - name: Verify the public asset
         run: |
           set -euo pipefail
-          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/updater/pawchive.db"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/pyapp-updater/pawchive.db"
           # The asset CDN can lag a few seconds behind the API; retry instead of
           # reporting a red build for a cache miss.
           ok=0

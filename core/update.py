@@ -40,8 +40,10 @@ __all__ = [
 ]
 
 GITHUB_REPO = "jasoneri/acggr"
-#: Permanent release tag holding the feed, next to the ``preset`` asset channel.
-UPDATE_FEED_TAG = "updater"
+#: Permanent release tag holding the pyapp feed and rolling assets.
+UPDATE_FEED_TAG = "pyapp-updater"
+#: Only releases with this tag prefix belong to acggr-py (main holds the Rust app).
+RELEASE_TAG_PREFIX = "pyapp-"
 UPDATE_FEED_URL = f"https://github.com/{GITHUB_REPO}/releases/download/{UPDATE_FEED_TAG}/update.json"
 GITHUB_RELEASES_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases"
 RELEASE_PAGE_URL = f"https://github.com/{GITHUB_REPO}/releases"
@@ -203,13 +205,24 @@ def is_update_available(current: object, latest: object, *, allow_prerelease: bo
     return compare_versions(latest, current) == 1
 
 
+def _strip_version_tag(raw: object, *, require_prefix: bool = False) -> Optional[str]:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    if text.lower().startswith(RELEASE_TAG_PREFIX):
+        text = text[len(RELEASE_TAG_PREFIX):]
+    elif require_prefix:
+        return None
+    return text.lstrip("vV")
+
+
 def parse_feed(payload: object) -> Optional[UpdateInfo]:
     """``update.json`` payload -> :class:`UpdateInfo` (defensive, never raises)."""
     if not isinstance(payload, dict):
         return None
     data: dict[str, Any] = payload
-    version = str(data.get("version") or data.get("tag") or "").strip().lstrip("vV")
-    if _parse(version) is None:
+    version = _strip_version_tag(data.get("version") or data.get("tag"))
+    if version is None or _parse(version) is None:
         return None
     notes = data.get("notes") or data.get("body") or data.get("changelog") or ""
     return UpdateInfo(
@@ -224,8 +237,8 @@ def parse_feed(payload: object) -> Optional[UpdateInfo]:
 def _release_from_api(entry: object) -> Optional[UpdateInfo]:
     if not isinstance(entry, dict):
         return None
-    version = str(entry.get("tag_name") or entry.get("name") or "").strip().lstrip("vV")
-    if _parse(version) is None:
+    version = _strip_version_tag(entry.get("tag_name") or entry.get("name"), require_prefix=True)
+    if version is None or _parse(version) is None:
         return None
     return UpdateInfo(
         version=version,

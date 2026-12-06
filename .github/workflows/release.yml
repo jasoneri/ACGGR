@@ -6,7 +6,7 @@ permissions:
 on:
   push:
     tags:
-      - 'v*.*.*'
+      - 'pyapp-v*.*.*'
   workflow_dispatch:
 
 jobs:
@@ -35,7 +35,15 @@ jobs:
           exit 0
         fi
         version=$(sed -n 's/^__version__[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' core/variables.py | head -n1)
-        tag="${GITHUB_REF_NAME#v}"
+        case "$GITHUB_REF_NAME" in
+          pyapp-v*)
+            tag="${GITHUB_REF_NAME#pyapp-v}"
+            ;;
+          *)
+            echo "::error::tag=$GITHUB_REF_NAME must start with pyapp-v" >&2
+            exit 1
+            ;;
+        esac
         echo "tag=$tag version=$version"
         if [ -z "$version" ]; then
           echo "::error::__version__ not found in core/variables.py" >&2
@@ -101,14 +109,30 @@ jobs:
         printf '%s\n\n%s\n' "$base" "$extra" > /tmp/full_body.md
 
     - name: Create Release
-      uses: softprops/action-gh-release@v1
-      with:
-        tag_name: ${{ github.ref }}
-        name: ${{ github.ref_name }}
-        prerelease: ${{ steps.compose_notes.outputs.is_beta == 'true' }}
-        body_path: /tmp/full_body.md
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        TAG_NAME: ${{ github.ref_name }}
+        IS_BETA: ${{ steps.compose_notes.outputs.is_beta }}
+      run: |
+        set -euo pipefail
+        if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+          gh release edit "$TAG_NAME" \
+            --title "$TAG_NAME" \
+            --notes-file /tmp/full_body.md \
+            --latest=false
+        else
+          args=(
+            "$TAG_NAME"
+            --title "$TAG_NAME"
+            --notes-file /tmp/full_body.md
+            --target pyapp
+            --latest=false
+          )
+          if [ "$IS_BETA" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh release create "${args[@]}"
+        fi
 
   publish-update-feed:
     # Same run as the release, and inlined rather than `uses:` a reusable
@@ -165,20 +189,21 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --output "$RUNNER_TEMP/update.json"
 
-      - name: Ensure the permanent updater release exists
+      - name: Ensure the permanent pyapp-updater release exists
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if gh release view updater >/dev/null 2>&1; then
-            echo "updater release already exists"
+          if gh release view pyapp-updater >/dev/null 2>&1; then
+            echo "pyapp-updater release already exists"
           else
-            # Created once; every later run clobbers only update.json. Releases
-            # created with GITHUB_TOKEN do not cascade `release published`
+            # Created once on pyapp; every later run clobbers only update.json.
+            # Releases created with GITHUB_TOKEN do not cascade `release published`
             # events, so this cannot re-enter the workflow.
-            gh release create updater \
-              --title "updater" \
-              --notes "Machine-readable update feed for shipped clients. Do not delete: update.json is polled at a fixed URL." \
+            gh release create pyapp-updater \
+              --target pyapp \
+              --title "pyapp-updater" \
+              --notes "Machine-readable update feed and rolling runtime assets for acggr-py (pyapp). Do not delete." \
               --latest=false
           fi
 
@@ -187,12 +212,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh release upload updater "$RUNNER_TEMP/update.json" --clobber
+          gh release upload pyapp-updater "$RUNNER_TEMP/update.json" --clobber
 
       - name: Verify the public feed
         run: |
           set -euo pipefail
-          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/updater/update.json"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/pyapp-updater/update.json"
           # The asset CDN can lag a few seconds behind the API; retry instead of
           # reporting a red build for a cache miss.
           for attempt in 1 2 3 4 5; do
@@ -210,7 +235,10 @@ jobs:
           required = {"version", "channel", "published_at", "notes", "release_url"}
           missing = sorted(required - data.keys())
           assert not missing, f"feed missing keys: {missing}"
-          tag = sys.argv[2].lstrip("vV")
+          tag = sys.argv[2].strip()
+          if tag.lower().startswith("pyapp-"):
+              tag = tag[len("pyapp-"):]
+          tag = tag.lstrip("vV")
           assert data["version"] == tag, f"feed version {data['version']!r} != tag {tag!r}"
           assert data["channel"] in {"stable", "preview"}, f"bad channel {data['channel']!r}"
           print(f"feed ok: version={data['version']} channel={data['channel']}")

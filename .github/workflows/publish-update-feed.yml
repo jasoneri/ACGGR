@@ -1,9 +1,9 @@
 name: Publish Update Feed
 
-# Rewrites the machine-readable feed on the permanent `updater` release tag.
+# Rewrites the machine-readable feed on the permanent `pyapp-updater` release tag.
 # Clients poll one fixed URL, so this workflow -- not the versioned release --
 # owns that URL:
-#   https://github.com/<repo>/releases/download/updater/update.json
+#   https://github.com/<repo>/releases/download/pyapp-updater/update.json
 #
 # Manual / repair entry point. The *automatic* refresh after a tag push lives
 # inline in `release.yml`: a release created with the repo's GITHUB_TOKEN does
@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to publish (e.g. v0.2.0)
+        description: Release tag to publish (e.g. pyapp-v0.1.0)
         required: true
         type: string
 
@@ -30,13 +30,14 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    # The feed release itself has tag `updater`, which is not a version: a
-    # human re-publishing that release must not feed its own tag back in.
-    if: github.event_name != 'release' || github.event.release.tag_name != 'updater'
+    # Only pyapp version releases (`pyapp-v*`) feed into `pyapp-updater`; ignore
+    # Rust main-branch releases (`v*`) and the rolling `pyapp-updater` tag itself.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'pyapp-v'))
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          ref: pyapp
           fetch-depth: 1
 
       - name: Resolve tag
@@ -93,20 +94,21 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --output "$RUNNER_TEMP/update.json"
 
-      - name: Ensure the permanent updater release exists
+      - name: Ensure the permanent pyapp-updater release exists
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if gh release view updater >/dev/null 2>&1; then
-            echo "updater release already exists"
+          if gh release view pyapp-updater >/dev/null 2>&1; then
+            echo "pyapp-updater release already exists"
           else
-            # Created once; every later run clobbers only update.json. Releases
-            # created with GITHUB_TOKEN do not cascade `release published`
+            # Created once on pyapp; every later run clobbers only update.json.
+            # Releases created with GITHUB_TOKEN do not cascade `release published`
             # events, so this cannot re-enter the workflow.
-            gh release create updater \
-              --title "updater" \
-              --notes "Machine-readable update feed for shipped clients. Do not delete: update.json is polled at a fixed URL." \
+            gh release create pyapp-updater \
+              --target pyapp \
+              --title "pyapp-updater" \
+              --notes "Machine-readable update feed and rolling runtime assets for acggr-py (pyapp). Do not delete." \
               --latest=false
           fi
 
@@ -115,14 +117,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh release upload updater "$RUNNER_TEMP/update.json" --clobber
+          gh release upload pyapp-updater "$RUNNER_TEMP/update.json" --clobber
 
       - name: Verify the public feed
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
-          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/updater/update.json"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/pyapp-updater/update.json"
           # The asset CDN can lag a few seconds behind the API; retry instead of
           # reporting a red build for a cache miss.
           for attempt in 1 2 3 4 5; do
@@ -143,7 +145,10 @@ jobs:
           # The fixed URL is a shared mutable address: a stale asset (CDN cache or
           # a rollback someone forgot) would look fine field-wise, so compare the
           # advertised version with the tag this run was told to publish.
-          expected = os.environ["TAG"].strip().lstrip("vV")
+          expected = os.environ["TAG"].strip()
+          if expected.lower().startswith("pyapp-"):
+              expected = expected[len("pyapp-"):]
+          expected = expected.lstrip("vV")
           assert data["version"] == expected, f"feed version {data['version']!r} != tag {expected!r}"
           assert data["channel"] in ("stable", "preview"), f"bad channel: {data['channel']!r}"
           print(f"feed ok: version={data['version']} channel={data['channel']}")
