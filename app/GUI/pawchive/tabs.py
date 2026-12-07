@@ -441,7 +441,11 @@ class PawchiveGridTab(QFrame):
         self.creator_id = str(creator_id or "")
         self.setObjectName("PawchiveGridTab")
         self.zoom_index = load_zoom_index()
+        self._raw_groups: list[PawchivePostGroup] = []
         self._loaded_groups: list[PawchivePostGroup] = []
+        self._filter_rules = None
+        self._has_more: bool = False
+        self._offset: int = 0
         self._sort_desc = True
         #: 06 §2.7 徽标三口径中的两个非选中口径（在途 / 失败文件数）。
         self._active_count = 0
@@ -706,8 +710,13 @@ class PawchiveGridTab(QFrame):
         if not self._loaded_groups:
             return
         groups = self._sorted_groups()
+        downloaded = set(self.grid.downloaded_keys)
         self.grid.reset()
-        self.grid.append_page(groups, has_more=True, offset=0)
+        self.grid.append_page(groups, has_more=self._has_more, offset=self._offset)
+        if downloaded:
+            self.grid.apply_downloaded(downloaded)
+        self.sync_counts()
+        self.sync_page_nav()
 
     # ---- 缩放 ----
     def apply_zoom(self, index: int):
@@ -719,18 +728,67 @@ class PawchiveGridTab(QFrame):
         save_zoom_index(index)
         self.toolbar_state_changed.emit()
 
-    # ---- 数据 ----
+    # ---- 过滤与数据 ----
+    def set_filter_rules(self, rules) -> None:
+        """Attach filter rules without rebuilding already-rendered cards."""
+        self._filter_rules = rules
+
+    def _apply_rules_to(
+        self, groups: t.Sequence[PawchivePostGroup]
+    ) -> list[PawchivePostGroup]:
+        rules = self._filter_rules
+        if rules is not None and getattr(rules, "is_active", False):
+            return list(rules.filter_post_groups(groups, creator_name=self.author_name))
+        return list(groups)
+
+    def _sync_empty_filter_state(self) -> None:
+        if self._raw_groups and not self._loaded_groups:
+            self.grid.show_empty_filter()
+        else:
+            self.grid.hide_empty()
+
+    def apply_filter_rules(self, rules) -> None:
+        """Re-filter cached raw groups in memory and rebuild visible cards."""
+        self._filter_rules = rules
+        if not self._raw_groups:
+            self._loaded_groups.clear()
+            return
+        self._loaded_groups = self._apply_rules_to(self._raw_groups)
+        downloaded = set(self.grid.downloaded_keys)
+        self.grid.reset()
+        self.grid.append_page(
+            self._sorted_groups(),
+            has_more=self._has_more,
+            offset=self._offset,
+        )
+        if downloaded:
+            self.grid.apply_downloaded(downloaded)
+        self._sync_empty_filter_state()
+        self.sync_counts()
+        self.sync_page_nav()
+
     def append_page(
         self, groups: t.Sequence[PawchivePostGroup], *, has_more: bool, offset: int
     ) -> int:
-        self._loaded_groups.extend(groups)
-        inserted = self.grid.append_page(groups, has_more=has_more, offset=offset)
+        raw = list(groups)
+        self._raw_groups.extend(raw)
+        self._has_more = bool(has_more)
+        self._offset = int(offset)
+        visible = self._apply_rules_to(raw)
+        self._loaded_groups.extend(visible)
+        inserted = self.grid.append_page(
+            visible, has_more=self._has_more, offset=self._offset
+        )
+        self._sync_empty_filter_state()
         self.sync_counts()
         self.sync_page_nav()
         return inserted
 
     def reset(self):
+        self._raw_groups.clear()
         self._loaded_groups.clear()
+        self._has_more = False
+        self._offset = 0
         self.grid.reset()
         self.sync_counts()
         self.sync_page_nav()
@@ -1104,6 +1162,10 @@ class PawchiveTabsBar(QWidget):
 
     def tab_for(self, key: str) -> t.Optional[PawchiveGridTab]:
         return self._tabs.get(key)
+
+    def iter_tabs(self) -> t.Iterator[PawchiveGridTab]:
+        """Yield currently open author tabs."""
+        return iter(self._tabs.values())
 
     def close_all(self):
         for tab in list(self._tabs.values()):

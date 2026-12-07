@@ -3,7 +3,6 @@ import pathlib as p
 import typing as t
 from datetime import datetime
 
-from PySide6 import QtWidgets
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -29,12 +28,11 @@ from qfluentwidgets import (
     CaptionLabel,
     ComboBox,
     FluentIcon as FIF,
-    FlyoutAnimationType,
-    FlyoutViewBase,
     HyperlinkButton,
     IndeterminateProgressBar,
     InfoBar,
     InfoBarPosition,
+    MessageBoxBase,
     PillPushButton,
     PrimaryPushButton,
     PrimaryToolButton,
@@ -49,13 +47,13 @@ from qfluentwidgets import (
     TextEdit,
     ToggleToolButton,
     ToolButton,
+    TransparentPushButton,
     TransparentToggleToolButton,
     TransparentToolButton,
     getFont,
     isDarkTheme,
 )
 
-from core.variables import ACGG_DOC
 from deploy import curr_os
 from core import temp_p
 from core.config.qc import pawchive_cfg
@@ -64,7 +62,7 @@ from core.website.pawchive import *
 from ui.core.theme import theme_mgr
 from ui.qfluent import MonkeyPatch as FluentMonkeyPatch
 from core.core import sanitize_for_path
-from ui.qfluent.components import BusyRingHost, CountBadge, CustomFlyout, CustomInfoBar
+from ui.qfluent.components import BusyRingHost, CountBadge, CustomInfoBar
 from ui.qfluent.components.accent_tabs import AccentTabBar, TAB_STRIP_QSS_PATH, current_tab_theme_name
 from ui.core.theme.qss_template import read_templated_qss_tokens
 from ui.async_task import AsyncTaskManager, TaskConfig
@@ -78,6 +76,7 @@ from app.GUI.pawchive.env_probe import (
     probe_redis,
 )
 from app.GUI.pawchive.tabs import PawchivePageNav, PawchiveTabsBar, _tr_or
+from app.GUI.pawchive.filter_help import FilterHelpBrowser
 from app.GUI.pawchive import style as pawchive_style
 from core.website.pawchive import DEFAULT_PAWCHIVE_SAVE_PATH, authors_db_path
 from core.website.pawchive.db import (
@@ -265,60 +264,122 @@ class PawchiveGateLayer(QFrame):
         self._blur_source.setGeometry(0, 0, self.width(), self.height())
 
 
-class FilterView(FlyoutViewBase):
-    """Filter rules flyout editor."""
+def _parse_pawchive_filter_rules(raw_text: str):
+    """Parse YAML filter rules via core parser, returning ``(rules, error)``."""
+    try:
+        from core.website.pawchive.filter_rules import parse_filter_rules
+    except ImportError:
+        return None, None
+    result = parse_filter_rules(raw_text)
+    return getattr(result, "rules", None), getattr(result, "error", None)
 
-    closed = Signal()
 
-    def __init__(self, parent=None):
-        super(FilterView, self).__init__(parent)
-        self.interface = parent
-        self.width = max(360, int(parent.width() * 0.52))
-        self.setupUi()
+class FilterRulesDialog(MessageBoxBase):
+    """Modal Fluent filter-rule editor with an in-app Markdown rules guide.
 
-    def setupUi(self):
-        self.layout = QVBoxLayout(self)
-        self.layout.setContentsMargins(16, 14, 16, 14)
-        self.layout.setSpacing(10)
+    Uses ``MessageBoxBase`` instead of ``Flyout`` (``Qt.Popup``) so switching
+    apps, opening Ditto/clipboard managers, or using right-click copy/paste
+    menus never auto-dismisses the editor or drops unsaved YAML rules.
+    """
+
+    def __init__(self, parent, *, on_saved: t.Callable[[], None] | None = None):
+        super().__init__(parent)
+        self._on_saved = on_saved
+        self.setClosableOnMaskClicked(False)
+
+        width = max(520, min(680, int(parent.width() * 0.62)))
+        self.widget.setFixedWidth(width)
+
+        self.viewLayout.setContentsMargins(20, 16, 20, 12)
+        self.viewLayout.setSpacing(8)
+        self.buttonGroup.setFixedHeight(58)
+        self.buttonLayout.setContentsMargins(20, 12, 20, 12)
 
         header_row = QHBoxLayout()
-        title_label = StrongBodyLabel(qtTrId("pawchive.filter.title"), self)
+        header_row.setContentsMargins(0, 0, 0, 0)
+        header_row.setSpacing(8)
+        self.titleLabel = SubtitleLabel(qtTrId("pawchive.filter.title"), self)
         self.closeBtn = TransparentToolButton(FIF.CLOSE, self)
-        self.closeBtn.clicked.connect(self.closed)
-        header_row.addWidget(title_label)
-        header_row.addStretch(1)
-        header_row.addWidget(self.closeBtn)
+        self.closeBtn.clicked.connect(self.reject)
+        header_row.addWidget(self.titleLabel, 1)
+        header_row.addWidget(self.closeBtn, 0, Qt.AlignTop)
 
         self.textEdit = TextEdit(self)
-        self.textEdit.setMinimumHeight(140)
+        self.textEdit.setMinimumHeight(108)
+        self.textEdit.setMaximumHeight(136)
         self.textEdit.setPlaceholderText(qtTrId("pawchive.filter.rules_hint"))
         self.textEdit.setPlainText(pawchive_cfg.filterText.value)
 
-        second_row = QHBoxLayout()
-        self.linkBtn = HyperlinkButton(
-            FIF.LINK,
-            f"{ACGG_DOC}/script/pawchive.html#%F0%9F%9A%80-%E5%BF%AB%E9%80%9F%E5%BC%80%E5%A7%8B",
+        self.errorLabel = CaptionLabel("", self)
+        self.errorLabel.setWordWrap(True)
+        self.errorLabel.setTextColor("#C42B1C", "#FF6B6B")
+        self.errorLabel.hide()
+
+        self.helpBrowser = FilterHelpBrowser(self)
+        self.helpBrowser.set_markdown_content(qtTrId("pawchive.filter.help_markdown"))
+        max_help_h = min(400, max(220, parent.height() - 280))
+        self.helpBrowser.fit_height(width - 40, max_height=max_help_h)
+        self.helpBrowser.hide()
+
+        self.viewLayout.addLayout(header_row)
+        self.viewLayout.addWidget(self.textEdit)
+        self.viewLayout.addWidget(self.errorLabel)
+        self.viewLayout.addWidget(self.helpBrowser)
+
+        self.yesButton.setIcon(FIF.SAVE)
+        self.yesButton.setText("OK")
+        self.yesButton.setAutoDefault(False)
+        self.yesButton.setDefault(False)
+        self.cancelButton.setAutoDefault(False)
+        self.cancelButton.setDefault(False)
+        self.cancelButton.hide()
+
+        self.helpBtn = TransparentPushButton(
+            FIF.HELP,
             qtTrId("pawchive.filter.view_example"),
-            self,
+            self.buttonGroup,
         )
-        self.svBtn = PrimaryPushButton(FIF.SAVE, "OK", self)
-        self.svBtn.clicked.connect(self.save)
-        second_row.addWidget(self.linkBtn)
-        second_row.addStretch(1)
-        second_row.addWidget(self.svBtn)
+        self.helpBtn.setAutoDefault(False)
+        self.helpBtn.setDefault(False)
+        self.helpBtn.clicked.connect(self.toggle_help)
+        self.buttonLayout.insertWidget(0, self.helpBtn, 0, Qt.AlignVCenter)
+        primary_index = self.buttonLayout.indexOf(self.yesButton)
+        self.buttonLayout.setStretch(primary_index, 0)
+        self.buttonLayout.insertStretch(primary_index, 1)
 
-        self.layout.addLayout(header_row)
-        self.layout.addWidget(self.textEdit)
-        self.layout.addLayout(second_row)
-        self.setFixedWidth(self.width)
-        self.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Preferred)
+        self.textEdit.setFocus()
 
-    def save(self):
-        pawchive_cfg.filterText.value = self.textEdit.toPlainText()
+    def toggle_help(self):
+        """Toggle the embedded Markdown filter-rule guide panel."""
+        expanded = self.helpBrowser.isHidden()
+        self.helpBrowser.setVisible(expanded)
+        self.helpBtn.setText(
+            qtTrId("pawchive.filter.hide_example")
+            if expanded
+            else qtTrId("pawchive.filter.view_example")
+        )
+        self.widget.adjustSize()
+
+    def validate(self) -> bool:
+        """Validate and persist edited filter rules before closing the dialog."""
+        raw_text = self.textEdit.toPlainText()
+        _, error = _parse_pawchive_filter_rules(raw_text)
+        if error:
+            template = qtTrId("pawchive.filter.invalid_rule")
+            if template == "pawchive.filter.invalid_rule":
+                template = "Invalid filter rule: {error}"
+            self.errorLabel.setText(template.format(error=error))
+            self.errorLabel.show()
+            self.widget.adjustSize()
+            return False
+        self.errorLabel.clear()
+        self.errorLabel.hide()
+        self.widget.adjustSize()
+        pawchive_cfg.filterText.value = raw_text
         pawchive_cfg.save()
-        if hasattr(self.interface, "_update_filter_badge"):
-            self.interface._update_filter_badge()
-        self.closed.emit()
+        if self._on_saved is not None:
+            self._on_saved()
+        return True
 
 
 class _TableQueryTask(QRunnable):
@@ -1402,6 +1463,10 @@ class PawchiveInterface(QFrame):
         )
         if not getattr(tab, "_host_hooked", False):
             tab._host_hooked = True
+            rules, error = _parse_pawchive_filter_rules(
+                str(pawchive_cfg.filterText.value or "")
+            )
+            tab.set_filter_rules(None if error else rules)
             tab.request_next_page.connect(lambda t=tab: self._load_author_page(t, next_page=True))
             tab.request_page.connect(lambda page, t=tab: self._load_author_page(t, page=page))
             tab.retry_requested.connect(lambda t=tab: self._load_author_page(t))
@@ -1455,7 +1520,7 @@ class PawchiveInterface(QFrame):
         # 替换式翻页：先清空旧页，目标页由回包 append_page 重新填充。
         # offset 已在上方基于 page 算好，grid.reset() 清 state 不影响本次请求。
         if replace:
-            tab.grid.reset()
+            tab.reset()
         # 进入加载态：必须先清空错误/空态并亮出"加载中"。
         # 现场事故：请求还在飞时页面什么都不显示，顶栏只写「共 0 帖」，用户读成
         # "这个作者没有作品"（截图里就是「该作者没有可浏览的作品」），而实际上
@@ -1858,6 +1923,10 @@ class PawchiveInterface(QFrame):
             tab.sync_page_nav()
             return
         groups = self._build_post_groups(posts)
+        rules, error = _parse_pawchive_filter_rules(
+            str(pawchive_cfg.filterText.value or "")
+        )
+        tab.set_filter_rules(None if error else rules)
         tab.append_page(
             groups,
             has_more=bool(getattr(page_obj, "has_more", False)),
@@ -2345,13 +2414,35 @@ class PawchiveInterface(QFrame):
         if not hasattr(self, "filter_badge"):
             return
         raw = str(pawchive_cfg.filterText.value or "").strip()
-        rules = [ln for ln in raw.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-        if rules:
-            self.filter_badge.set_count(len(rules))
+        rules, error = _parse_pawchive_filter_rules(raw)
+        if rules is not None and error is None:
+            count = int(getattr(rules, "active_rule_count", 0) or 0)
+        elif error:
+            count = 0
+        else:
+            count = len(
+                [ln for ln in raw.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+            )
+        if count > 0:
+            self.filter_badge.set_count(count)
             self.filter_badge.show()
             self.filter_badge.badge.raise_()
         else:
             self.filter_badge.hide()
+
+    def _on_filter_rules_saved(self) -> None:
+        """Refresh filter badge and live-re-filter every open works tab."""
+        self._update_filter_badge()
+        rules, error = _parse_pawchive_filter_rules(
+            str(pawchive_cfg.filterText.value or "")
+        )
+        active_rules = None if error else rules
+        bar = getattr(self, "works_bar", None)
+        if bar is None:
+            return
+        tabs = bar.iter_tabs() if hasattr(bar, "iter_tabs") else bar._tabs.values()
+        for tab in list(tabs):
+            tab.apply_filter_rules(active_rules)
 
     def setupUi(self):
         """Build the 3-tier Fluent shell (top bar, tab strip shell, L1/L2 content shell)."""
@@ -2687,12 +2778,20 @@ class PawchiveInterface(QFrame):
         )
 
     def show_extra_filter(self):
-        CustomFlyout.make(
-            view=FilterView(self),
-            target=self.extraFilterBtn,
-            parent=self.window() or self,
-            aniType=FlyoutAnimationType.DROP_DOWN,
+        if getattr(self, "_filter_dialog", None) is not None:
+            return
+        self.extraFilterBtn.setEnabled(False)
+        dialog = FilterRulesDialog(
+            self.window() or self,
+            on_saved=self._on_filter_rules_saved,
         )
+        self._filter_dialog = dialog
+        try:
+            dialog.exec()
+        finally:
+            self._filter_dialog = None
+            self.extraFilterBtn.setEnabled(True)
+            dialog.deleteLater()
 
     def show_pawchive_table(self):
         self._switch_to_l1()
