@@ -2305,6 +2305,8 @@ class AcggrMainWindow(ScriptWindowBase):
         feedback_dispatcher: GuiExceptionFeedbackDispatcher | None = None,
         cgs_import_source: str = "",
     ):
+        if (app := QApplication.instance()) is not None:
+            app.setAttribute(Qt.ApplicationAttribute.AA_DontCreateNativeWidgetSiblings, True)
         super().__init__()
         # ``parent`` is accepted for call-site compatibility only. In the
         # standalone repo there is no host main window: this window IS the app.
@@ -2686,17 +2688,23 @@ class AcggrMainWindow(ScriptWindowBase):
 
     def _install_shortcut_cheatsheet_hotkeys(self) -> None:
         """Bind ``?`` and ``Ctrl+/`` via C++-side ``QShortcut`` (zero eventFilter)."""
-        self._cheatsheet_shortcuts = []
-        ctx = Qt.ShortcutContext.ApplicationShortcut
-        q_sc = QShortcut(QKeySequence("?"), self)
-        q_sc.setContext(ctx)
-        q_sc.activated.connect(lambda: self.toggle_shortcut_cheatsheet(from_single_key=True))
-        self._cheatsheet_shortcuts.append(q_sc)
+        from shiboken6 import isValid
 
-        ctrl_sc = QShortcut(QKeySequence("Ctrl+/"), self)
-        ctrl_sc.setContext(ctx)
-        ctrl_sc.activated.connect(lambda: self.toggle_shortcut_cheatsheet(from_single_key=False))
-        self._cheatsheet_shortcuts.append(ctrl_sc)
+        specs = (
+            ("_cheatsheet_single_key_sc", "?", True),
+            ("_cheatsheet_ctrl_slash_sc", "Ctrl+/", False),
+        )
+        self._cheatsheet_shortcuts = []
+        for attr_name, key, from_single_key in specs:
+            sc = getattr(self, attr_name, None)
+            if sc is None or not isValid(sc):
+                sc = QShortcut(QKeySequence(key), self)
+                sc.setContext(Qt.ShortcutContext.ApplicationShortcut)
+                sc.activated.connect(
+                    lambda single=from_single_key: self.toggle_shortcut_cheatsheet(from_single_key=single)
+                )
+                setattr(self, attr_name, sc)
+            self._cheatsheet_shortcuts.append(sc)
 
     def _any_tour_running(self) -> bool:
         for iface in (self.danbooruInterface, *(getattr(self, d.attr_name, None) for d in SCRIPT_ENTRY_DESCRIPTORS)):
@@ -2707,36 +2715,64 @@ class AcggrMainWindow(ScriptWindowBase):
 
     def toggle_shortcut_cheatsheet(self, *, from_single_key: bool = False) -> bool:
         """Open or close the read-only keyboard shortcut cheatsheet modal."""
+        from PySide6.QtWidgets import QDialog
+        from shiboken6 import isValid
+
         from ui.qfluent.components.shortcut_cheatsheet import (
             ShortcutCheatsheetDialog,
             is_editable_focus_widget,
         )
 
-        existing = self._shortcut_cheatsheet
+        existing = getattr(self, "_shortcut_cheatsheet", None)
         if existing is not None:
-            try:
-                if existing.isVisible():
+            if isValid(existing):
+                if existing.isVisible() and not getattr(existing, "_closing", False):
+                    self._shortcut_cheatsheet = None
                     existing.accept()
                     return False
-            except RuntimeError:
+                if getattr(existing, "_closing", False):
+                    self._shortcut_cheatsheet = None
+            else:
                 self._shortcut_cheatsheet = None
         if from_single_key and is_editable_focus_widget(QApplication.focusWidget()):
             return False
         if self._any_tour_running():
             return False
+        active_modal = QApplication.activeModalWidget()
+        if active_modal is not None and active_modal is not existing:
+            return False
+        if any(
+            d is not existing and isValid(d) and d.isVisible() and d.isModal()
+            for d in self.findChildren(QDialog, options=Qt.FindChildOption.FindDirectChildrenOnly)
+        ):
+            return False
+        if not self.isVisible():
+            return False
+        prev_focus = QApplication.focusWidget()
         dialog = ShortcutCheatsheetDialog(self)
         self._shortcut_cheatsheet = dialog
-        dialog.finished.connect(lambda _res=0, dlg=dialog: self._forget_shortcut_cheatsheet(dlg))
-        dialog.open()
+        shortcuts = tuple(getattr(self, "_cheatsheet_shortcuts", ()))
+        for sc in shortcuts:
+            if isValid(sc):
+                sc.setEnabled(False)
+        try:
+            dialog.exec()
+        finally:
+            for sc in shortcuts:
+                if isValid(sc):
+                    sc.setEnabled(True)
+            self._forget_shortcut_cheatsheet(dialog)
+            if prev_focus is not None and isValid(prev_focus) and prev_focus.isVisible():
+                prev_focus.setFocus(Qt.FocusReason.OtherFocusReason)
         return True
 
     def _forget_shortcut_cheatsheet(self, dialog) -> None:
-        if self._shortcut_cheatsheet is dialog:
+        from shiboken6 import isValid
+
+        if getattr(self, "_shortcut_cheatsheet", None) is dialog:
             self._shortcut_cheatsheet = None
-        try:
+        if dialog is not None and isValid(dialog):
             dialog.deleteLater()
-        except RuntimeError:
-            pass
 
     def replay_feature_tour(self, key: str):
         """Switch to ``key`` and replay its guided tour from step 1."""
@@ -3046,6 +3082,7 @@ class AcggrMainWindow(ScriptWindowBase):
 
 if __name__ == '__main__':
     import res.material_ct
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_DontCreateNativeWidgetSiblings)
     app = QApplication(sys.argv)
     w = AcggrMainWindow()
     w.show()

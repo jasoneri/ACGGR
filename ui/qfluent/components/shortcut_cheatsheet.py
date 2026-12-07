@@ -32,6 +32,7 @@ from qfluentwidgets import (
     isDarkTheme,
     themeColor,
 )
+from shiboken6 import isValid
 
 from ui.core.theme import theme_mgr
 
@@ -115,15 +116,29 @@ class ShortcutCheatsheetDialog(MessageBoxBase):
         super().__init__(parent)
         self.setObjectName("AcggrShortcutCheatsheet")
         self._sections = tuple(sections) if sections is not None else default_acggr_shortcut_sections()
+        self._theme_unsubscribed = False
+        self._closing = False
         self._build_content()
         self._apply_theme()
         self.setClosableOnMaskClicked(True)
         self._install_toggle_shortcuts()
-        theme_mgr.subscribe(self._apply_theme)
-        self.destroyed.connect(lambda _obj=None: self._unsubscribe_theme())
+        apply_cb = self._apply_theme
+        theme_mgr.subscribe(apply_cb)
+
+        def _cleanup_theme(*_args) -> None:
+            theme_mgr.unsubscribe(apply_cb)
+            if isValid(self):
+                self._theme_unsubscribed = True
+                self._cleanup_theme_cb = None
+
+        # Standalone closure so Qt does not disconnect it as a self-receiver before destroyed.
+        self._cleanup_theme_cb = _cleanup_theme
+        self.finished.connect(_cleanup_theme)
+        self.destroyed.connect(_cleanup_theme)
 
     def _build_content(self) -> None:
         self.buttonGroup.hide()
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.viewLayout.setContentsMargins(20, 14, 20, 14)
         self.viewLayout.setSpacing(8)
         self.widget.setMinimumWidth(520)
@@ -198,13 +213,42 @@ class ShortcutCheatsheetDialog(MessageBoxBase):
             sc.activated.connect(self.accept)
             self._toggle_shortcuts.append(sc)
 
-    def _unsubscribe_theme(self) -> None:
+    def showEvent(self, event) -> None:
+        self.raise_()
+        super().showEvent(event)
+        self.setFocus(Qt.FocusReason.PopupFocusReason)
+
+    def mousePressEvent(self, event) -> None:
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self.isClosableOnMaskClicked()
+            and not self.widget.geometry().contains(event.position().toPoint())
+        ):
+            event.accept()
+            self.reject()
+            return
+        super().mousePressEvent(event)
+
+    def done(self, code: int) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        self._unsubscribe_theme()
+        super().done(code)
+
+    def _unsubscribe_theme(self, *_args) -> None:
+        if self._theme_unsubscribed:
+            return
+        self._theme_unsubscribed = True
         theme_mgr.unsubscribe(self._apply_theme)
 
     def _apply_theme(self, _theme=None) -> None:
+        if self._theme_unsubscribed or not isValid(self) or not isValid(self.widget):
+            return
         dark = isDarkTheme()
         accent = themeColor()
         accent_hex = accent.lighter(135).name() if dark else accent.darker(115).name()
+        mask_bg = "rgba(0, 0, 0, 0.56)" if dark else "rgba(15, 23, 42, 0.30)"
         sec_bg = "rgba(255, 255, 255, 0.045)" if dark else "rgba(15, 23, 42, 0.035)"
         sec_border = "rgba(255, 255, 255, 0.08)" if dark else "rgba(15, 23, 42, 0.08)"
         cap_bg = "#32353d" if dark else "#ffffff"
@@ -213,6 +257,9 @@ class ShortcutCheatsheetDialog(MessageBoxBase):
         cap_text = "#f3f4f6" if dark else "#1f2937"
         desc_text = "#d6d9e0" if dark else "#374151"
         muted = "rgba(255, 255, 255, 0.56)" if dark else "rgba(15, 23, 42, 0.56)"
+
+        if isValid(self.windowMask):
+            self.windowMask.setStyleSheet(f"background: {mask_bg};")
 
         self.widget.setStyleSheet(
             f"""

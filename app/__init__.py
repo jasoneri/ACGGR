@@ -132,12 +132,18 @@ def bootstrap(argv=None, *, apply_theme=True):
     """
     from multiprocessing import freeze_support
 
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
 
     freeze_support()
     _install_acggr_logging()
     _register_resources()
-    app = QApplication.instance() or QApplication(list(sys.argv if argv is None else argv))
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_DontCreateNativeWidgetSiblings)
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication(list(sys.argv if argv is None else argv))
+    else:
+        app.setAttribute(Qt.ApplicationAttribute.AA_DontCreateNativeWidgetSiblings, True)
     _install_translators(app)
     if apply_theme:
         land_theme(app)
