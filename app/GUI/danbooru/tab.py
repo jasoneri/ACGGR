@@ -432,7 +432,7 @@ class DanbooruTabWidget(QFrame):
         extraCombo.addItems(danbooru_cfg.get_search_extra())
         helpBtn = TransparentToolButton(FIF.HELP, self)
         helpBtn.clicked.connect(lambda: QDesktopServices.openUrl(
-            QUrl("https://www.yuque.com/baimusheng/programer/wl9c6nxxdvecm1tg")))
+            QUrl("https://share.101114105.xyz/s/UdKLp3ImpP7WkHksjXh6GQ/")))
         svBtn = PrimaryToolButton(FIF.ACCEPT_MEDIUM, self)
         tip = CustomTeachingTip.create(
             [extraCombo, svBtn, helpBtn],
