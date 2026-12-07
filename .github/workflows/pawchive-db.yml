@@ -1,0 +1,157 @@
+name: Refresh pawchive.db
+
+# Weekly rebuild of the prebuilt pawchive author database, published as a rolling
+# asset on the permanent `pyapp-updater` release. Shipped clients read ONE fixed URL
+# (single source, no fallback):
+#   https://github.com/<repo>/releases/download/pyapp-updater/pawchive.db
+#
+# The `pyapp-updater` release is shared with `publish-update-feed.yml` (update.json):
+# this workflow only ever creates it when missing and clobbers `pawchive.db`;
+# it never deletes or recreates the release.
+on:
+  push:
+    tags:
+      - 'pyapp-v*.*.*'
+  schedule:
+    - cron: '30 3 * * 1' # UTC Monday 03:30
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_type == 'tag' && github.ref_name || 'pyapp' }}
+          fetch-depth: 1
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install Python and dependencies
+        run: |
+          set -euo pipefail
+          uv python install 3.13
+          uv sync --no-dev
+
+      - name: Build pawchive.db from the live creators API
+        run: |
+          set -euo pipefail
+          uv run python - "$RUNNER_TEMP/pawchive.db" <<'PY'
+          import sys
+          import time
+          from pathlib import Path
+
+          import httpx
+
+          from core.variables import __version__
+          from core.website.pawchive.db import build_pawchive_db_from_creators_bytes
+
+          db_path = Path(sys.argv[1])
+          url = "https://pawchive.pw/api/v1/creators"
+          # Direct fetch from the runner: no proxy. Honest UA; the Accept header is
+          # negotiated -- JSON first, then the `text/css` value this site family
+          # has historically required for its API when JSON is refused.
+          accepts = ("application/json", "text/css")
+          payload = b""
+          last_error = "no attempt made"
+          for attempt in range(1, 4):
+              accept = accepts[min(attempt - 1, len(accepts) - 1)]
+              try:
+                  with httpx.Client(
+                      follow_redirects=True,
+                      timeout=90,
+                      headers={"User-Agent": f"acggr/{__version__}", "Accept": accept},
+                  ) as client:
+                      resp = client.get(url)
+                      resp.raise_for_status()
+                      payload = resp.content
+                  print(f"attempt {attempt}: accept={accept} bytes={len(payload)}")
+                  break
+              except Exception as exc:  # noqa: BLE001 - retried, then fatal below
+                  last_error = f"{type(exc).__name__}: {exc}"
+                  print(f"attempt {attempt}: failed ({last_error})")
+                  time.sleep(5 * attempt)
+          if not payload:
+              raise SystemExit(f"creators API unreachable after retries: {last_error}")
+
+          rows = build_pawchive_db_from_creators_bytes(db_path, payload)
+          print(f"built {db_path} rows={rows}")
+          PY
+
+      - name: Quality gate
+        run: |
+          set -euo pipefail
+          uv run python - "$RUNNER_TEMP/pawchive.db" <<'PY'
+          import sqlite3
+          import sys
+          from contextlib import closing
+          from pathlib import Path
+
+          from core.website.pawchive.db import pawchive_db_valid
+
+          db_path = Path(sys.argv[1])
+          verdict = pawchive_db_valid(db_path)
+          assert verdict == (True, ""), f"pawchive_db_valid failed: {verdict!r}"
+          with closing(sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)) as conn:
+              rows = conn.execute("SELECT COUNT(*) FROM authors").fetchone()[0]
+          size = db_path.stat().st_size
+          assert rows > 1000, f"too few authors: {rows}"
+          assert size > 100_000, f"db too small: {size} bytes"
+          print(f"quality gate ok: rows={rows} size={size}")
+          PY
+
+      - name: Ensure the permanent pyapp-updater release exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! gh release view pyapp-updater >/dev/null 2>&1; then
+            gh release create pyapp-updater \
+              --target pyapp \
+              --title "pyapp-updater" \
+              --notes "Machine-readable update feed and rolling runtime assets for acggr-py (pyapp). Do not delete." \
+              --latest=false || gh release view pyapp-updater >/dev/null
+          fi
+
+      - name: Upload pawchive.db
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release upload pyapp-updater "$RUNNER_TEMP/pawchive.db" --clobber
+
+      - name: Verify the public asset
+        run: |
+          set -euo pipefail
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/pyapp-updater/pawchive.db"
+          # The asset CDN can lag a few seconds behind the API; retry instead of
+          # reporting a red build for a cache miss.
+          ok=0
+          for attempt in 1 2 3 4 5; do
+            if curl -fsSL --retry 2 --retry-delay 2 "$url" -o "$RUNNER_TEMP/public.db"; then
+              ok=1
+              break
+            fi
+            echo "attempt ${attempt}: asset not reachable yet"
+            sleep 3
+          done
+          test "$ok" = 1
+          uv run python - "$RUNNER_TEMP/public.db" <<'PY'
+          import sys
+          from pathlib import Path
+
+          from core.website.pawchive.db import pawchive_db_valid
+
+          verdict = pawchive_db_valid(Path(sys.argv[1]))
+          assert verdict == (True, ""), f"public pawchive.db invalid: {verdict!r}"
+          print("public pawchive.db ok")
+          PY
+          echo "pawchive.db published: $url"
