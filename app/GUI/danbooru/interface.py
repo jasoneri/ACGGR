@@ -112,6 +112,10 @@ class DanbooruFuncs:
         merge_floder_action = Action(AcggrIcon.SCRIPT_MERGE_FLODER.icon(), text=qtTrId("danbooru.action.merge_folders"))
         merge_floder_action.triggered.connect(lambda *_: self.merge_floder())
         func_menu.addAction(merge_floder_action)
+        func_menu.addSeparator()
+        share_action = Action(AcggrIcon.MAIN_SHARE.icon(), text=qtTrId("danbooru.bookmark_share.dialog_title"))
+        share_action.triggered.connect(lambda *_: self.parentInterface._open_bookmark_share_dialog())
+        func_menu.addAction(share_action)
         self.func_menu = func_menu
         func_menu.exec(self.parentInterface.funcBtn.mapToGlobal(self.parentInterface.funcBtn.rect().bottomLeft()))
 
@@ -1413,10 +1417,87 @@ class DanbooruInterface(QFrame):
             accept_btn.clicked.connect(_move_tag)
         tmpFavMgrBtn.clicked.connect(_open_group_picker)
 
+    def _open_bookmark_share_dialog(self, initial_tab: str = "share"):
+        from .tag import DanbooruBookmarkShareDialog
+
+        dialog = DanbooruBookmarkShareDialog(
+            self._favorite_groups_state().to_payload(),
+            translations=danbooru_cfg.get_translate_map(),
+            pin_tabs=danbooru_cfg.get_pin_tabs(),
+            group_sections=danbooru_cfg.get_tag_export_fav_group_sections(),
+            initial_tab=initial_tab,
+            parent=self,
+        )
+        if dialog.exec() and dialog.import_result is not None:
+            result = dialog.import_result
+            self._apply_bookmark_import_result(result)
+            groups_touched = (
+                result.preview.new_groups_count
+                + result.preview.merged_groups_count
+                + result.preview.renamed_groups_count
+            )
+            self._show_info(
+                InfoBar.success,
+                qtTrId("danbooru.bookmark_share.import_applied").format(
+                    groups=groups_touched,
+                    tags=result.preview.added_tags_count,
+                    pin_tabs=len(result.preview.added_pin_tabs),
+                ),
+            )
+
+    def _sync_imported_pin_tabs(self, pin_queries: list[str]):
+        """Open, pin, and enqueue any newly imported pin-tab queries in real time."""
+        existing = {
+            DanbooruSearchQuery.normalize(self.tab_states[tid].query)
+            for tid in self.tab_mgr.pin_order
+            if tid in self.tab_states
+        }
+        previous_tab_id = self.tab_mgr.active_tab_id()
+        added: list[str] = []
+        self.tab_mgr._restoring_pin_tabs = True
+        try:
+            for query in pin_queries:
+                normalized = DanbooruSearchQuery.normalize(query)
+                if not normalized or normalized in existing:
+                    continue
+                tab_id = self.tab_mgr.create(initial_query=normalized, auto_search=False)
+                self.tab_mgr.pin_tab(tab_id)
+                existing.add(normalized)
+                added.append(tab_id)
+        finally:
+            self.tab_mgr._restoring_pin_tabs = False
+        if previous_tab_id and previous_tab_id in self.tabs:
+            self.tab_mgr.set_current(previous_tab_id)
+        if added:
+            self.tab_mgr.sync_pin_group()
+            self.tab_mgr.update_chrome()
+            self.tab_mgr.sync_bar_width()
+            QtCore.QTimer.singleShot(0, self, self.tab_mgr.sync_pin_group)
+            self.tab_mgr._bg_pin_queue.extend(
+                tab_id for tab_id in added
+                if tab_id != self.tab_mgr.active_tab_id()
+                and tab_id not in self.tab_mgr._bg_pin_queue
+            )
+            self.tab_mgr._schedule_bg_pin_drain()
+
+    def _apply_bookmark_import_result(self, result):
+        """Persist imported favorites, translations, pin tabs, and group sections."""
+        danbooru_cfg.fav.save_payload(result.favorites_payload)
+        danbooru_cfg.save_translate_map(result.translations)
+        saved_pins = danbooru_cfg.save_pin_tabs(result.pin_tabs)
+        danbooru_cfg.save_tag_export_fav_group_sections(result.group_sections)
+        self._invalidate_favorites()
+        if saved_pins:
+            self._sync_imported_pin_tabs(saved_pins)
+
     def _open_favorite_manager(self):
         from .tag import DanbooruFavoriteManagerDialog
 
-        dialog = DanbooruFavoriteManagerDialog(self._favorite_groups_state().copy(), self)
+        dialog = DanbooruFavoriteManagerDialog(
+            self._favorite_groups_state().copy(),
+            self,
+            on_import_applied=self._apply_bookmark_import_result,
+        )
         if dialog.exec():
             self._save_favorite_groups_state(dialog.groups_state)
             self._invalidate_favorites()

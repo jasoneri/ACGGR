@@ -103,6 +103,68 @@ common:
 danbooru:
   action:
     merge_folders: Merge folders
+  bookmark_share:
+    apply_import: Apply Import
+    cancel: Cancel
+    clear_all: Clear All
+    clipboard_empty: Clipboard is empty
+    code_copied: Share code copied
+    conflict_merge: Merge into same group
+    conflict_mode_label: Group conflict
+    conflict_rename: Rename to keep both
+    copy_code: Copy Share Code
+    copy_discord: Copy Discord Card
+    dialog_title: Share / Import Danbooru Bookmarks
+    diff_badge_merge: 'Merge +{added} (skip {skipped})'
+    diff_badge_new: 'New +{added}'
+    diff_badge_rename: 'Rename→{target} +{added}'
+    diff_summary: '+{new_groups} new groups · +{added_tags} new tags · {skipped_tags} duplicates skipped · +{translations} translations · +{pin_tabs} pinned tabs'
+    discord_copied: Discord Markdown card copied
+    discord_fetch_btn: Fetch from Discord
+    discord_import_section: Pull from Discord Webhook Message
+    discord_msg_empty: Enter a Discord message ID or message link first
+    discord_msg_placeholder: Message ID or https://discord.com/channels/...
+    discord_section: Push to Discord Webhook
+    discord_sent: Sent to Discord and copied link
+    discord_sent_with_id: 'Sent to Discord (ID: {message_id}), link copied'
+    empty_favorites: No favorite groups available to share
+    empty_input: Paste a share code, JSON, or remote URL first
+    entry_btn: Share / Import
+    export_dialog_title: Export Bookmark Pack
+    export_json: Export JSON
+    export_saved: 'Bookmark pack exported: {path}'
+    fetch_failed: 'Failed to fetch remote pack: {error}'
+    fetching_remote: Fetching remote bookmark pack…
+    group_item: '{name} ({count})'
+    import_applied: 'Imported {groups} groups, +{tags} tags, +{pin_tabs} pinned tabs'
+    import_dialog_title: Select Bookmark Pack JSON
+    import_pin_tabs: 'Import pinned tabs ({count})'
+    import_translations: 'Import tag translations ({count})'
+    include_pin_tabs: 'Include pinned tabs ({count})'
+    include_translations: 'Include tag translations ({count})'
+    no_pack_loaded: Paste a share code, Discord card, JSON, or remote URL, then parse to preview
+    note_placeholder: Note (optional)
+    open_file: Open JSON File
+    pack_meta_untitled: Untitled Bookmark Pack
+    parse_failed: 'Failed to parse bookmark pack: {error}'
+    parse_preview: Parse / Preview
+    paste_clipboard: Read Clipboard
+    scope_header: Select Groups to Share
+    select_all: Select All
+    send_discord: Send to Discord
+    sending_discord: Sending to Discord…
+    source_placeholder: Paste acggr-db1:... share code, Discord card, JSON, or https://... URL
+    summary_empty: Select at least one group or pinned tab
+    summary_stats: '{groups} groups · {tags} tags · {translations} translations · {pin_tabs} pinned · code {chars} chars'
+    tab_import: Import
+    tab_share: Share
+    title_placeholder: Pack title (optional)
+    translation_fill_missing: Fill missing only
+    translation_mode_label: Translation conflict
+    translation_overwrite: Overwrite existing
+    webhook_empty: Enter a Discord Webhook URL first
+    webhook_failed: 'Failed to send to Discord: {error}'
+    webhook_placeholder: 'https://discord.com/api/webhooks/...'
   card:
     preview_error: Preview Error
     video_preview: Video Preview

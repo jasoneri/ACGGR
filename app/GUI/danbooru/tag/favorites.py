@@ -11,11 +11,12 @@ from PySide6.QtWidgets import (
 )
 from qframelesswindow import FramelessDialog
 from qfluentwidgets import (
-    FluentIcon as FIF, InfoBar, InfoBarPosition, PrimaryToolButton,
+    FluentIcon as FIF, InfoBar, InfoBarPosition, PrimaryToolButton, PushButton,
     StrongBodyLabel, TableWidget, ToolButton, TransparentToolButton, TreeWidget, setCustomStyleSheet,
 )
 
 from ui.qfluent.components import AcceptEdit
+from ui.qfluent.components.icons import AcggrIcon
 from core.config.qc import danbooru_cfg
 
 from .favorite_groups import FavoriteGroupsState, RESERVED_GROUP_NAMES, TagGroup
@@ -205,12 +206,19 @@ class FavTagRow(_SelectableTreeRow):
 
 
 class DanbooruFavoriteManagerDialog(FramelessDialog):
-    def __init__(self, groups_state: FavoriteGroupsState, parent=None):
+    def __init__(
+        self,
+        groups_state: FavoriteGroupsState,
+        parent=None,
+        *,
+        on_import_applied: t.Callable[[object], None] | None = None,
+    ):
         super().__init__(parent)
         self._loading = False
         self._syncing_custom_selection = False
         self._editing_group: str | None = None
         self._custom_selection_anchor: QTreeWidgetItem | None = None
+        self._on_import_applied = on_import_applied
         self._groups_state = groups_state
         self._current_group = self._groups_state.ensure_custom_group()
         self.setupUi(self)
@@ -234,11 +242,15 @@ class DanbooruFavoriteManagerDialog(FramelessDialog):
         self.closeBtn.setIconSize(QSize(20, 20))
         self.closeBtn.setIcon(QIcon(":/close.svg"))
         self.closeBtn.clicked.connect(self.close)
+        self.shareBtn = PushButton(AcggrIcon.MAIN_SHARE, qtTrId("danbooru.bookmark_share.entry_btn"), dialog)
+        self.shareBtn.setToolTip(qtTrId("danbooru.bookmark_share.dialog_title"))
+        self.shareBtn.clicked.connect(self._open_share_dialog)
         self.acceptBtn = PrimaryToolButton(FIF.SAVE, dialog)
         self.acceptBtn.setToolTip(qtTrId("danbooru.favorites.save"))
         self.acceptBtn.clicked.connect(self._accept_changes)
         self.head_layout = QHBoxLayout()
         self.head_layout.addStretch()
+        self.head_layout.addWidget(self.shareBtn)
         self.head_layout.addWidget(self.acceptBtn)
         self.head_layout.addWidget(self.closeBtn)
         self.content_layout.setContentsMargins(12, 8, 12, 12)
@@ -808,6 +820,54 @@ class DanbooruFavoriteManagerDialog(FramelessDialog):
             self._current_group = group.name
 
         self._apply_groups_change(change)
+
+    def _open_share_dialog(self):
+        from .bookmark_share_dialog import DanbooruBookmarkShareDialog
+
+        dialog = DanbooruBookmarkShareDialog(
+            self._groups_state.to_payload(),
+            translations=dict(self.translate_session.cache),
+            pin_tabs=danbooru_cfg.get_pin_tabs(),
+            group_sections=danbooru_cfg.get_tag_export_fav_group_sections(),
+            parent=self,
+        )
+        if dialog.exec() and dialog.import_result is not None:
+            self._commit_bookmark_import(dialog.import_result)
+
+    def _commit_bookmark_import(self, res):
+        """Persist and live-sync a confirmed bookmark import immediately."""
+        if callable(self._on_import_applied):
+            self._on_import_applied(res)
+        else:
+            danbooru_cfg.fav.save_payload(res.favorites_payload)
+            danbooru_cfg.save_translate_map(res.translations)
+            danbooru_cfg.save_pin_tabs(res.pin_tabs)
+            danbooru_cfg.save_tag_export_fav_group_sections(res.group_sections)
+        self._groups_state = FavoriteGroupsState.from_payload(
+            res.favorites_payload,
+            canonicalize_term=self._groups_state.canonicalize_term,
+        )
+        self.translate_session.cache.clear()
+        self.translate_session.cache.update(res.translations)
+        self.refresh_view()
+        groups_touched = (
+            res.preview.new_groups_count
+            + res.preview.merged_groups_count
+            + res.preview.renamed_groups_count
+        )
+        InfoBar.success(
+            title="",
+            content=qtTrId("danbooru.bookmark_share.import_applied").format(
+                groups=groups_touched,
+                tags=res.preview.added_tags_count,
+                pin_tabs=len(res.preview.added_pin_tabs),
+            ),
+            orient=Qt.Horizontal,
+            isClosable=True,
+            position=InfoBarPosition.TOP,
+            duration=3500,
+            parent=self,
+        )
 
     def _accept_changes(self):
         pruned = self.translate_session.prune_to_living()

@@ -1,10 +1,12 @@
 from .actions import DanbooruTagActionController
+from .bookmark_share_dialog import DanbooruBookmarkShareDialog
 from .export import TagExportPanel, is_imgpalace_configured
 from .favorite_groups import FavoriteGroupsState, RESERVED_GROUP_NAMES, TagGroup, build_favorite_groups_state
 from .favorite_translate import FavoriteTagTranslateController, FavoriteTagTranslateDialogSession
 from .favorites import DanbooruFavoriteManagerDialog
 
 __all__ = [
+    "DanbooruBookmarkShareDialog",
     "DanbooruFavoriteManagerDialog",
     "DanbooruTagActionController",
     "FavoriteGroupsState",

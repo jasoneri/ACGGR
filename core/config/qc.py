@@ -368,6 +368,7 @@ class DanbooruConfig(_NoSharedThemeSection):
     #: 只存 query，不存 tab_id —— tab_id 里的 counter 跨会话不稳定。
     tabPinTabs = ConfigItem("Tab", "PinTabs", [], restart=False)
     tourCompletedVersion = ConfigItem("Tour", "CompletedVersion", 0, restart=False)
+    discordWebhookHistory = ConfigItem("Share", "DiscordWebhookHistory", [], restart=False)
 
     @staticmethod
     def canonicalize_term(term: str) -> str:
@@ -650,6 +651,24 @@ class DanbooruConfig(_NoSharedThemeSection):
             self.tabPinTabs.value = remaining
             self.save()
         return remaining
+
+    def get_discord_webhook_history(self) -> list[str]:
+        ordered: list[str] = []
+        for raw_url in list(self.discordWebhookHistory.value or []):
+            cleaned = str(raw_url or "").strip()
+            if cleaned and cleaned not in ordered:
+                ordered.append(cleaned)
+        return ordered[:10]
+
+    def add_discord_webhook_history(self, url: str) -> list[str]:
+        cleaned = str(url or "").strip()
+        if not cleaned:
+            return self.get_discord_webhook_history()
+        history = [item for item in self.get_discord_webhook_history() if item != cleaned]
+        history.insert(0, cleaned)
+        self.discordWebhookHistory.value = history[:10]
+        self.save()
+        return self.get_discord_webhook_history()
 
     class Favorites:
         def __init__(self, cfg: "DanbooruConfig"):
