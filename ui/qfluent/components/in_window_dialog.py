@@ -12,7 +12,7 @@ from __future__ import annotations
 import typing as t
 import weakref
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal, qtTrId
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -92,8 +92,8 @@ class InWindowModalLayer(QWidget):
         self._hBoxLayout.addWidget(self.widget, 1, Qt.AlignmentFlag.AlignCenter)
 
         self.buttonGroup = QFrame(self.widget, objectName="buttonGroup")
-        self.yesButton = PrimaryPushButton(self.tr("OK"), self.buttonGroup)
-        self.cancelButton = QPushButton(self.tr("Cancel"), self.buttonGroup)
+        self.yesButton = PrimaryPushButton(qtTrId("common.action.ok"), self.buttonGroup)
+        self.cancelButton = QPushButton(qtTrId("common.action.cancel"), self.buttonGroup)
         self.cancelButton.setObjectName("cancelButton")
 
         self.vBoxLayout = QVBoxLayout(self.widget)

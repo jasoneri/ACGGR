@@ -91,6 +91,17 @@ _VERSION_RE = re.compile(
 )
 
 
+def _normalize_notes_i18n(mapping: object) -> tuple[tuple[str, str], ...]:
+    merged: dict[str, str] = {}
+    if isinstance(mapping, dict):
+        for code, text in mapping.items():
+            norm = str(code or "").strip().replace("-", "_")
+            cleaned = str(text or "").strip()
+            if norm and cleaned:
+                merged[norm] = cleaned
+    return tuple(merged.items())
+
+
 @dataclass(frozen=True, slots=True)
 class UpdateInfo:
     """One newer release, ready for the settings card to render."""
@@ -100,10 +111,29 @@ class UpdateInfo:
     published_at: str = ""
     release_url: str = RELEASE_PAGE_URL
     source: str = ""
+    notes_i18n: tuple[tuple[str, str], ...] = ()
 
     @property
     def page_url(self) -> str:
         return self.release_url or RELEASE_PAGE_URL
+
+    def notes_for(self, lang: object = "") -> str:
+        """Return localized release notes for ``lang``, falling back to ``notes``."""
+        if not self.notes_i18n:
+            return self.notes
+        table = dict(self.notes_i18n)
+        wanted = str(lang or "").strip().replace("-", "_")
+        if wanted in table:
+            return table[wanted]
+        lowered = wanted.lower()
+        if lowered.startswith("en") and "en_US" in table:
+            return table["en_US"]
+        if lowered in {"zh", "zh_cn", "zh_hans"} or lowered.startswith("zh_hans"):
+            if "zh_CN" in table:
+                return table["zh_CN"]
+        if wanted and "en_US" in table:
+            return table["en_US"]
+        return table.get("zh_CN") or next(iter(table.values()), self.notes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,13 +254,15 @@ def parse_feed(payload: object) -> Optional[UpdateInfo]:
     version = _strip_version_tag(data.get("version") or data.get("tag"))
     if version is None or _parse(version) is None:
         return None
-    notes = data.get("notes") or data.get("body") or data.get("changelog") or ""
+    raw_notes = str(data.get("notes") or data.get("body") or data.get("changelog") or "")
+    pairs = _normalize_notes_i18n(data.get("notes_i18n"))
     return UpdateInfo(
         version=version,
-        notes=str(notes or ""),
+        notes=raw_notes,
         published_at=str(data.get("published_at") or data.get("date") or ""),
         release_url=str(data.get("release_url") or data.get("url") or "") or RELEASE_PAGE_URL,
         source="feed",
+        notes_i18n=pairs,
     )
 
 

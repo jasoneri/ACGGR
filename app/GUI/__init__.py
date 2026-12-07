@@ -230,12 +230,14 @@ class BaseServiceGroupCard(ElidedGroupHeaderCardWidget):
         self.setting_interface = parent
         self.service_name = service_name
         self.config_key = config_key
-        self.setTitle(f"{service_name} Config")
+        self.setTitle(qtTrId("script.entry.config_title").format(service=service_name))
         self.setBorderRadius(8)
 
         # 创建组件
         self.cookiesEdit = LineEdit()
-        self.cookiesEdit.setPlaceholderText(f"{service_name} session cookie")
+        self.cookiesEdit.setPlaceholderText(
+            qtTrId("script.entry.cookie.placeholder").format(service=service_name)
+        )
         self.cookiesEdit.setClearButtonEnabled(True)
         self.cookiesEdit.setMinimumWidth(400)
 

@@ -55,6 +55,12 @@ jobs:
         fi
         echo "tag/version match: $version"
 
+    - name: Verify single-source changelog i18n parity
+      run: |
+        python3 deploy/scripts/compose_update_feed.py \
+          --verify-changelog \
+          --tag "${GITHUB_REF_NAME:-}"
+
     - name: Build package
       run: uv build
 
@@ -90,23 +96,19 @@ jobs:
       run: |
         TAG_NAME="${GITHUB_REF#refs/tags/}"
         echo "version: $TAG_NAME"
-        base=$(cat docs/_github/release_notes.md)
-
         case "$TAG_NAME" in
           *beta*)
-            extra=$(cat docs/_github/preset_preview.md)
-            echo "is_beta=true" >> $GITHUB_OUTPUT
+            echo "is_beta=true" >> "$GITHUB_OUTPUT"
             ;;
           *)
-            extra=$(cat docs/_github/preset_stable.md)
-            echo "is_beta=false" >> $GITHUB_OUTPUT
+            echo "is_beta=false" >> "$GITHUB_OUTPUT"
             ;;
         esac
 
-        # printf, not `echo "$base\n$extra"`: bash's builtin echo does not expand
-        # \n without -e, so the literal two characters ended up in the release
-        # body -- which the in-app update dialog now renders verbatim.
-        printf '%s\n\n%s\n' "$base" "$extra" > /tmp/full_body.md
+        python3 deploy/scripts/compose_update_feed.py \
+          --compose-release-body \
+          --tag "$TAG_NAME" \
+          --output /tmp/full_body.md
 
     - name: Create Release
       env:
@@ -184,7 +186,8 @@ jobs:
           set -euo pipefail
           python3 deploy/scripts/compose_update_feed.py \
             --tag "$GITHUB_REF_NAME" \
-            --body-file "$RUNNER_TEMP/body.md" \
+            --from-changelog \
+            --fallback-body-file "$RUNNER_TEMP/body.md" \
             --published-at "$PUBLISHED_AT" \
             --repo "$GITHUB_REPOSITORY" \
             --output "$RUNNER_TEMP/update.json"

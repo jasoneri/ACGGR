@@ -124,6 +124,7 @@ browser:
 ## 贡献文档
 
 - 文档放在 `docs/`，只接受 markdown。
+- 更新历史与发版说明统一由 `docs/changelog.md` 与 `docs/changelog_en.md` 单源维护（禁止单独创建 `docs/_github/release_notes*.md`）：版本与各级条目结构须 1:1 对齐，由 `res/i18n/build.py --check` 与发版门禁强制校验并自动抽取单份 GitHub Release 与 `update.json`。
 - 遵循 [中文文案排版指北](https://github.com/sparanoid/chinese-copywriting-guidelines)。
 - PR 描述写清「哪一段为什么改」，不要只写「update docs」。
 

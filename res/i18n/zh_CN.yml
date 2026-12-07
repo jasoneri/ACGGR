@@ -15,6 +15,7 @@ aria2:
     downloading: 正在从 preset release 下载 AriaNg…
     file_missing: 下载完成但文件缺失：{path}
     not_downloaded: AriaNg 页面尚未下载（首次进入时自动从 preset release 获取）
+    open_item_dir: 打开下载物目录
     ready:
       instance_unreadable: 已就绪 · aria2 实例记录不可读
       not_running: 已就绪 · aria2 未运行（面板可打开，显示未连接）
@@ -78,6 +79,7 @@ common:
   action:
     cancel: 取消
     not_selected: 未选择
+    ok: 确定
   error:
     log_detail: '{summary}。详情见日志：{log_path}'
   example_prefix: '例如:'
@@ -513,8 +515,10 @@ script:
     failed: ❌ 数据缓存检测<br>⚠️ %s 入口已隐藏，其他脚本入口仍可使用。
     ok: ✅ 数据缓存检测
   entry:
+    config_title: '{service} 配置'
     cookie:
       hint: "获取方法: 登录后网站首页F12开控制台\n查cookies, 字段名为 `session`"
+      placeholder: '{service} 会话 Cookie'
       title: Cookie 设置
     select_dir_title: 选择{service}存储目录
   guide:

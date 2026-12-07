@@ -8,7 +8,9 @@
 
 ## py-app
 
-quick run ↓
+Quick start / 快速开始
+
+Contains guidance / 内有引导
 
 ```bash
 uvx acggr-py

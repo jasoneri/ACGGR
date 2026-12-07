@@ -15,6 +15,7 @@ aria2:
     downloading: Downloading AriaNg from preset release…
     file_missing: 'Download complete but file missing: {path}'
     not_downloaded: AriaNg page not downloaded yet (fetched automatically from preset release on first visit)
+    open_item_dir: Open download folder
     ready:
       instance_unreadable: Ready · aria2 instance record unreadable
       not_running: Ready · aria2 not running (panel opens showing disconnected)
@@ -78,6 +79,7 @@ common:
   action:
     cancel: Cancel
     not_selected: Not selected
+    ok: OK
   error:
     log_detail: '{summary}. See log: {log_path}'
   example_prefix: e.g.
@@ -513,8 +515,10 @@ script:
     failed: ❌ Data cache check<br>⚠️ The %s entry is hidden; other script entries remain available.
     ok: ✅ Data cache check
   entry:
+    config_title: '{service} Config'
     cookie:
       hint: 'How to get it: sign in, open DevTools (F12) and read the `session` cookie'
+      placeholder: '{service} session cookie'
       title: Cookies
     select_dir_title: Select {service} save directory
   guide:

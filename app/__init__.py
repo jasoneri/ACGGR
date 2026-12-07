@@ -83,6 +83,7 @@ def _install_translators(app):
     from core import conf
 
     lang = res.resolve_language(getattr(conf, "lang", None))
+    res.lang = lang
     fluent = FluentTranslator(QLocale(lang))
     # Compiled from res/i18n/<lang>.yml on the spot (lupdate -> lrelease); the
     # .qm is cached and never committed. ``None`` = source language / no table.

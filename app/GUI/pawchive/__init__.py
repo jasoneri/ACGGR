@@ -328,7 +328,7 @@ class FilterRulesDialog(InWindowModalLayer):
         self.viewLayout.addWidget(self.helpBrowser)
 
         self.yesButton.setIcon(FIF.SAVE)
-        self.yesButton.setText("OK")
+        self.yesButton.setText(qtTrId("common.action.ok"))
         self.yesButton.setAutoDefault(False)
         self.yesButton.setDefault(False)
         self.cancelButton.setAutoDefault(False)

@@ -28,6 +28,7 @@ from qfluentwidgets import (
     TransparentToolButton,
 )
 
+import res
 from ui.qfluent.components.icons import AcggrIcon
 from ui.qfluent.components.in_window_dialog import InWindowModalLayer
 from ui.qfluent.components.setting_cards import WidgetSettingCard
@@ -215,6 +216,7 @@ class UpdateDetailsDialog(InWindowModalLayer):
         *,
         on_skip: Callable[[str], None] | None = None,
         on_install: Callable[[str], None] | None = None,
+        lang: str | None = None,
     ):
         super().__init__(parent)
         self._info = info
@@ -247,7 +249,13 @@ class UpdateDetailsDialog(InWindowModalLayer):
         # browser keeps this box a read-only summary instead of turning it into
         # an embedded browser with no back button.
         self.browser.setOpenExternalLinks(True)
-        self._fill_notes(str(info.notes or ""))
+        active_lang = res.resolve_language(lang or res.lang)
+        raw_notes = (
+            info.notes_for(active_lang)
+            if hasattr(info, "notes_for")
+            else str(info.notes or "")
+        )
+        self._fill_notes(raw_notes)
 
         self.viewLayout.addLayout(self.headerLayout)
         self.viewLayout.addWidget(self.browser)

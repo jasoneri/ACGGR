@@ -123,6 +123,7 @@ At startup `res.i18n` compiles the yml files into `.qm` and installs them into t
 ## Contributing documentation
 
 - Documentation lives in `docs/` and is markdown only.
+- `docs/changelog.md` and `docs/changelog_en.md` are the single source of truth for changelogs and release notes (`docs/_github/release_notes*.md` MUST NOT exist); versions and bullet trees MUST match 1:1 and pass `res/i18n/build.py --check`, which feeds both the single GitHub Release and `update.json`.
 - Follow the [Chinese copywriting guidelines](https://github.com/sparanoid/chinese-copywriting-guidelines) for Chinese text.
 - Explain which section changed and why in the PR description; "update docs" is not enough.
 

@@ -9,6 +9,9 @@ name: Refresh pawchive.db
 # this workflow only ever creates it when missing and clobbers `pawchive.db`;
 # it never deletes or recreates the release.
 on:
+  push:
+    tags:
+      - 'pyapp-v*.*.*'
   schedule:
     - cron: '30 3 * * 1' # UTC Monday 03:30
   workflow_dispatch:
@@ -26,7 +29,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: pyapp
+          ref: ${{ github.ref_type == 'tag' && github.ref_name || 'pyapp' }}
           fetch-depth: 1
 
       - name: Set up uv
@@ -115,7 +118,7 @@ jobs:
               --target pyapp \
               --title "pyapp-updater" \
               --notes "Machine-readable update feed and rolling runtime assets for acggr-py (pyapp). Do not delete." \
-              --latest=false
+              --latest=false || gh release view pyapp-updater >/dev/null
           fi
 
       - name: Upload pawchive.db

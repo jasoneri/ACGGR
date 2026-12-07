@@ -7,10 +7,10 @@ file through ``[tool.hatch.version] path = "core/variables.py"``, so the built
 wheel, runtime and UI resolve the same value without a second copy.
 """
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 APP_NAME = "acggr"
-# Window title, e.g. ``ACGGR-py v0.1.1``. ``-py`` is the distribution suffix from
+# Window title, e.g. ``ACGGR-py v0.1.2``. ``-py`` is the distribution suffix from
 # ``pyproject.toml`` (``[project].name = "acggr-py"``); both halves are derived so
 # a version bump never leaves a stale number hard-coded in the title.
 APP_TITLE = f"{APP_NAME.upper()}-py v{__version__}"

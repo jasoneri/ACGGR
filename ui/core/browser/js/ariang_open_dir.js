@@ -1,5 +1,6 @@
 (() => {
   const MARK = 'acggr-open-dir';
+  const TIP = __ACGG_OPEN_DIR_TIP__;
   const GID_RE = /^[0-9a-f]{16}$/;
   // Deliberately re-entrant: no 'already installed' early return.
   // The old one-way guard made this script fire at most once per
@@ -19,8 +20,8 @@
     const a = document.createElement('a');
     a.className = MARK + ' btn btn-default btn-xs';
     a.setAttribute('role', 'button');
-    a.setAttribute('title', '打开下载物目录');
-    a.setAttribute('aria-label', '打开下载物目录');
+    a.setAttribute('title', TIP);
+    a.setAttribute('aria-label', TIP);
     a.style.position = 'absolute';
     a.style.top = '50%';
     a.style.transform = 'translateY(-50%)';
@@ -53,7 +54,11 @@
     const own = row.querySelectorAll(':scope > .' + MARK);
     for (let i = gid ? 1 : 0; i < own.length; i++) { own[i].remove(); }
     if (!gid) { return; }
-    if (own.length && own[0].isConnected) { return; }
+    if (own.length && own[0].isConnected) {
+      own[0].setAttribute('title', TIP);
+      own[0].setAttribute('aria-label', TIP);
+      return;
+    }
     if (getComputedStyle(row).position === 'static') { row.style.position = 'relative'; }
     row.appendChild(makeButton());
   }

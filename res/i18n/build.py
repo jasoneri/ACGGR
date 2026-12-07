@@ -331,6 +331,26 @@ def _check_line_parity() -> int:
     return problems
 
 
+def _check_changelog_parity() -> int:
+    import importlib.util
+
+    script = ROOT / "deploy" / "scripts" / "compose_update_feed.py"
+    spec = importlib.util.spec_from_file_location("_compose_update_feed", script)
+    if spec is None or spec.loader is None:
+        print(f"changelog parity: FAIL cannot load {script}")
+        return 1
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    errors = mod.verify_changelog_parity(ROOT)
+    if errors:
+        print(f"changelog parity: FAIL ({len(errors)} problem(s))")
+        for err in errors:
+            print(f"  changelog: {err}")
+        return len(errors)
+    print(f"changelog parity: ok (v{mod.read_core_version(ROOT)})")
+    return 0
+
+
 def check() -> int:
     direct, indirect = scan_ids()
     live = set(direct) | set(indirect)
@@ -354,6 +374,7 @@ def check() -> int:
         problems += len(missing) + len(stale) + len(empty)
 
     problems += _check_line_parity()
+    problems += _check_changelog_parity()
 
     # a table that exists must still compile
     import res.i18n as bundle

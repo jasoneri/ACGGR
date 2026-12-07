@@ -20,7 +20,7 @@ import json
 import pathlib as p
 import re
 
-from PySide6.QtCore import QObject, Qt, Signal, Slot
+from PySide6.QtCore import QObject, Qt, Signal, Slot, qtTrId
 
 ARIA2_BRIDGE_SCRIPT_NAME = "acggrAria2Bridge"
 # QWebChannel object name the page reaches as channel.objects.acggrAria2.
@@ -923,7 +923,7 @@ def page_scrollbar_source(*, dark: bool) -> str:
     return template.replace("__ACGG_CSS__", json.dumps(css))
 
 
-def ariang_open_dir_source() -> str:
+def ariang_open_dir_source(*, tip: str | None = None) -> str:
     """JS that adds an icon-only "open payload folder" button to each AriaNg row.
 
     DOM injection instead of a page patch: the cached ``AriaNg.html`` asset
@@ -931,7 +931,12 @@ def ariang_open_dir_source() -> str:
     duplicate buttons), and the script is deliberately re-entrant - every
     step is idempotent.
     """
-    return _read_js_template("ariang_open_dir.js")
+    label = tip if tip is not None else qtTrId("aria2.ariang.open_item_dir")
+    if label == "aria2.ariang.open_item_dir":
+        label = "Open download folder"
+    return _read_js_template("ariang_open_dir.js").replace(
+        "__ACGG_OPEN_DIR_TIP__", json.dumps(label, ensure_ascii=False),
+    )
 
 
 def ariang_history_source() -> str:
@@ -1259,4 +1264,7 @@ class Aria2PageBridge:
         """
         if not self._enabled:
             return
+        page = self._page()
+        if page is not None and self._serves_local_ariang():
+            self._install_script(page, OPEN_DIR_SCRIPT_NAME, ariang_open_dir_source(), run_now=True)
         self.apply_page_ariang_language()
