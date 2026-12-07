@@ -413,9 +413,19 @@ pawchive:
     failed: 打开保存目录失败：{error}
     missing: 保存目录不存在：{path}。请到设置页重新选择保存目录。
   post:
+    comments_edited: 已编辑
+    comments_empty: 暂无评论
+    comments_error: 评论加载失败：{error}
+    comments_loading: 正在加载评论…
+    comments_page: '{current} / {total}'
+    comments_reply: 回复
+    comments_retry: 重试
     detail: 帖子详情
     no_content: 该帖没有正文内容
     non_previewable: 不可预览的下载资产（可多选）
+    tab_body: 正文
+    tab_comments: 评论
+    tab_comments_count: 评论 ({count})
     tags: 标签
   table:
     action_label: '{action_text}「{author_name}」'

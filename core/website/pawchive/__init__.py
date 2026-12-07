@@ -15,6 +15,7 @@ from core.website.pawchive.api import (  # 单一来源：端点常量只在 api
     headers,
     img_domain,
     post,
+    post_comments,
 )
 from core.website.pawchive.filter_rules import (
     PawchiveFilterParseResult,

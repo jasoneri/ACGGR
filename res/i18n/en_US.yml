@@ -413,9 +413,19 @@ pawchive:
     failed: 'Could not open the save folder: {error}'
     missing: 'Save folder does not exist: {path}. Pick the save folder again in Settings.'
   post:
+    comments_edited: Edited
+    comments_empty: No comments
+    comments_error: 'Failed to load comments: {error}'
+    comments_loading: Loading comments…
+    comments_page: '{current} / {total}'
+    comments_reply: Reply
+    comments_retry: Retry
     detail: Post details
     no_content: This post has no text content
     non_previewable: Non-previewable download assets (multi-select)
+    tab_body: Post
+    tab_comments: Comments
+    tab_comments_count: Comments ({count})
     tags: Tags
   table:
     action_label: '{action_text}「{author_name}」'

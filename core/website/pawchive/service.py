@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable, Iterable, Literal
@@ -28,6 +28,7 @@ from core.website.pawchive import (
     creator_posts,
     img_domain,
     post as post_endpoint,
+    post_comments as post_comments_endpoint,
 )
 
 if TYPE_CHECKING:  # 类型注解专用：运行期不 import，保住模块级 C1 禁 import 清单
@@ -120,6 +121,44 @@ class PawchivePost:
     next_id: str | None
     prev_id: str | None
     raw: dict
+
+
+@dataclass(frozen=True, slots=True)
+class PawchiveCommentRevision:
+    """单条评论的一次编辑修订记录。"""
+
+    revision_id: str
+    content: str
+    added: str
+
+
+@dataclass(frozen=True, slots=True)
+class PawchiveComment:
+    """单条帖评论。"""
+
+    comment_id: str
+    parent_id: str | None
+    commenter_id: str
+    commenter_name: str
+    content: str
+    published: str
+    revisions: tuple[PawchiveCommentRevision, ...] = ()
+    raw: dict = field(default_factory=dict)
+
+    @property
+    def display_author(self) -> str:
+        return self.commenter_name.strip() or self.commenter_id.strip() or "Anonymous"
+
+    @property
+    def display_content(self) -> str:
+        for rev in reversed(self.revisions):
+            if rev.content.strip():
+                return rev.content
+        return self.content
+
+    @property
+    def is_edited(self) -> bool:
+        return bool(self.revisions)
 
 
 @dataclass(frozen=True, slots=True)
@@ -503,6 +542,74 @@ class PawchiveService:
             raise PawchiveApiError(200, safe_url(url), "payload is not an object")
         return self._to_post(
             payload, creator_id=creator_id, service=service, creator_name=creator_name
+        )
+
+    async def list_comments(
+        self,
+        *,
+        creator_id: str,
+        service: str,
+        post_id: str,
+    ) -> list[PawchiveComment]:
+        """单帖评论列表。服务端在无评论时返回 HTTP 404，按空列表处理。"""
+        clean_service = str(service or "").strip()
+        clean_creator_id = str(creator_id or "").strip()
+        clean_post_id = str(post_id or "").strip()
+        if not clean_service or not clean_creator_id or not clean_post_id:
+            raise ValueError("service, creator_id, and post_id must be non-empty")
+
+        url = post_comments_endpoint.format(
+            service=clean_service,
+            creator_id=clean_creator_id,
+            post_id=clean_post_id,
+        )
+        client = self._injected_client
+        own = client is None
+        if own:
+            client = self._build_client()
+        try:
+            payload = await self._request_json(client, url)
+        except PawchiveApiError as exc:
+            if exc.status == 404:
+                return []
+            raise
+        finally:
+            if own:
+                await client.aclose()
+
+        rows = payload if isinstance(payload, list) else []
+        return [self._to_comment(row) for row in rows if isinstance(row, dict)]
+
+    @staticmethod
+    def _to_comment(payload: dict) -> PawchiveComment:
+        """API 评论 payload → :class:`PawchiveComment`。"""
+        raw_id = payload.get("id")
+        raw_parent = payload.get("parent_id")
+        parent_id = str(raw_parent).strip() if raw_parent is not None else ""
+        raw_commenter = payload.get("commenter")
+        raw_revisions = payload.get("revisions")
+        revisions: list[PawchiveCommentRevision] = []
+        if isinstance(raw_revisions, list):
+            for entry in raw_revisions:
+                if not isinstance(entry, dict):
+                    continue
+                rev_id = entry.get("id")
+                revisions.append(
+                    PawchiveCommentRevision(
+                        revision_id=str(rev_id) if rev_id is not None else "",
+                        content=str(entry.get("content") or ""),
+                        added=str(entry.get("added") or ""),
+                    )
+                )
+        return PawchiveComment(
+            comment_id=str(raw_id) if raw_id is not None else "",
+            parent_id=parent_id or None,
+            commenter_id=str(raw_commenter) if raw_commenter is not None else "",
+            commenter_name=str(payload.get("commenter_name") or ""),
+            content=str(payload.get("content") or ""),
+            published=str(payload.get("published") or ""),
+            revisions=tuple(revisions),
+            raw=payload,
         )
 
     @staticmethod

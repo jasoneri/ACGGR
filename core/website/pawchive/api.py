@@ -12,7 +12,7 @@ from functools import lru_cache
 import httpx
 
 __all__ = [
-    "domain", "headers", "base", "creator_posts", "discord_info", "post",
+    "domain", "headers", "base", "creator_posts", "discord_info", "post", "post_comments",
     "favorites", "img_domain", "file_domain", "creators_txt",
     "PawchiveApiError", "PawchiveHttpError", "FetchError", "MAX_FETCH_BYTES", "Api",
     "data_url", "resolve_url", "thumbnail_url",
@@ -31,6 +31,7 @@ base = f"https://{domain}/api/v1"
 creator_posts = base + "/{service}/user/{creator_id}/posts"
 discord_info = base + "/discord/{kind}/{_id}"
 post = base + "/{service}/user/{creator_id}/post/{post_id}"
+post_comments = base + "/{service}/user/{creator_id}/post/{post_id}/comments"
 favorites = base + "/account/favorites"
 img_domain = f"img.{domain}"    # thumbnail server: /thumbnail/data/... (direct OK)
 file_domain = f"file.{domain}"  # file server
@@ -277,6 +278,7 @@ class Api:
     creator_posts = creator_posts
     discord_info = discord_info
     post = post
+    post_comments = post_comments
     favorites = favorites
     img_domain = img_domain
     file_domain = file_domain
@@ -345,6 +347,11 @@ class Api:
 
     async def get_post(self, creator_id, service, post_id, **kw: t.Any) -> t.Any:
         resp = await self.req(self.post.format(creator_id=creator_id, service=service, post_id=post_id),
+                              headers=headers, **kw)
+        return resp.json()
+
+    async def get_post_comments(self, creator_id, service, post_id, **kw: t.Any) -> t.Any:
+        resp = await self.req(self.post_comments.format(creator_id=creator_id, service=service, post_id=post_id),
                               headers=headers, **kw)
         return resp.json()
 

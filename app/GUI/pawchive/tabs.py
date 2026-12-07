@@ -37,17 +37,18 @@ from qfluentwidgets import (
     PrimaryToolButton,
     PushButton,
     TabCloseButtonDisplayMode,
-    TextBrowser,
     ToolButton,
     TransparentToolButton,
 )
 
+from ui.async_task import AsyncTaskManager, TaskConfig
 from ui.core.theme import theme_mgr
 from ui.qfluent.components import CountBadge, CustomFlyout, RangeCalendar
 from ui.qfluent.components.accent_tabs import AccentTabBar, apply_tab_strip_style
 
 from .grid import PawchiveGridWidget
 from .post_adapter import PawchivePostGroup
+from .post_detail import PawchivePostDetailView, build_post_detail_html
 
 if t.TYPE_CHECKING:  # 只做注解，运行期不 import（浮窗懒创建）
     from .detail_preview import PawchiveViewerController
@@ -382,27 +383,26 @@ class PawchiveSelectScopeView(FlyoutViewBase):
         return self.range_calendar.range()
 
 
-class PawchivePostDetailView(FlyoutViewBase):
-    """帖内容浮窗：一个常驻 ``TextBrowser``，每次只换 HTML（不重复创建）。
+def _default_comments_fetcher(
+    service_name: str, creator_id: str, post_id: str
+) -> list[t.Any]:
+    """Default background comments fetcher via ``PawchiveService.list_comments``."""
+    import asyncio
 
-    必须是 HTML 渲染：帖正文本身是 HTML（FANBOX 的 ``<p>`` / ``<br>``），用 setText 会把
-    标签原样显示出来。
-    """
+    from core.website.pawchive.service import PawchiveService
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
-        self.browser = TextBrowser(self)
-        self.browser.setReadOnly(True)
-        self.browser.setOpenExternalLinks(True)
-        self.browser.setMinimumWidth(380)
-        self.browser.setMinimumHeight(220)
-        self.browser.setMaximumHeight(320)
-        layout.addWidget(self.browser)
+    async def _run():
+        service = PawchiveService()
+        try:
+            return await service.list_comments(
+                creator_id=creator_id,
+                service=service_name,
+                post_id=post_id,
+            )
+        finally:
+            await service.aclose()
 
-    def set_text(self, text: str):
-        self.browser.setHtml(text or "")
+    return list(asyncio.run(_run()) or ())
 
 
 class PawchiveGridTab(QFrame):
@@ -433,6 +433,7 @@ class PawchiveGridTab(QFrame):
         author_name: str,
         service: str = "",
         creator_id: str = "",
+        comments_fetcher: t.Optional[t.Callable[..., t.Any]] = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -450,6 +451,12 @@ class PawchiveGridTab(QFrame):
         #: 06 §2.7 徽标三口径中的两个非选中口径（在途 / 失败文件数）。
         self._active_count = 0
         self._failed_count = 0
+        self._comments_fetcher = comments_fetcher
+        self._comments_cache: dict[tuple[str, str, str], list[t.Any]] = {}
+        self._comments_request_id: int = 0
+        self._comments_inflight_key: tuple[str, str, str] | None = None
+        self._current_detail_post_key: tuple[str, str, str] | None = None
+        self._comments_task_mgr: t.Optional[AsyncTaskManager] = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 0, 12, 8)
@@ -529,15 +536,100 @@ class PawchiveGridTab(QFrame):
         self.viewer_controller().open_key(self, key)
 
     # ---- 帖内容浮窗（一个 tab 只建一份 browser + flyout）----
+    def set_comments_fetcher(
+        self, fetcher: t.Optional[t.Callable[..., t.Any]]
+    ) -> None:
+        """Inject a custom comments fetcher for offline testing or overrides."""
+        self._comments_fetcher = fetcher
+
     def _ensure_detail_flyout(self):
         flyout = getattr(self, "_detail_flyout", None)
         if flyout is not None:
             return flyout
         view = PawchivePostDetailView(self)
+        view.comments_requested.connect(self._on_detail_comments_requested)
+        view.comments_retry_requested.connect(
+            lambda post_key: self._on_detail_comments_requested(post_key, force=True)
+        )
         flyout = Flyout(view, self.window(), isDeleteOnClose=False)
         self._detail_view = view
         self._detail_flyout = flyout
         return flyout
+
+    def _post_key_for_group(self, group) -> tuple[str, str, str]:
+        items = list(getattr(group, "items", None) or ())
+        post = getattr(items[0], "post", None) if items else None
+        service_name = str(getattr(post, "service", "") or self.service or "")
+        creator_id = str(
+            getattr(post, "creator_id", "")
+            or getattr(post, "user", "")
+            or self.creator_id
+            or ""
+        )
+        post_id = str(getattr(post, "post_id", "") or getattr(group, "post_id", "") or "")
+        return (service_name, creator_id, post_id)
+
+    def _on_detail_comments_requested(
+        self, post_key: tuple[str, str, str], *, force: bool = False
+    ) -> None:
+        if post_key != self._current_detail_post_key:
+            return
+        view = getattr(self, "_detail_view", None)
+        if view is None:
+            return
+        if not force and post_key in self._comments_cache:
+            view.set_comments(self._comments_cache[post_key])
+            return
+        if not force and self._comments_inflight_key == post_key:
+            view.set_comments_loading()
+            return
+
+        service_name, creator_id, post_id = post_key
+        if not (service_name and creator_id and post_id):
+            view.set_comments([])
+            return
+
+        view.set_comments_loading()
+        self._comments_request_id += 1
+        req_id = self._comments_request_id
+        self._comments_inflight_key = post_key
+        fetcher = self._comments_fetcher or _default_comments_fetcher
+
+        if self._comments_task_mgr is None:
+            self._comments_task_mgr = AsyncTaskManager(self)
+
+        def _on_success(result, _req_id=req_id, _key=post_key):
+            if _req_id == self._comments_request_id and self._comments_inflight_key == _key:
+                self._comments_inflight_key = None
+            if _req_id != self._comments_request_id or _key != self._current_detail_post_key:
+                return
+            comments_list = list(result or ())
+            self._comments_cache[_key] = comments_list
+            detail_view = getattr(self, "_detail_view", None)
+            if detail_view is not None:
+                detail_view.set_comments(comments_list)
+
+        def _on_error(error, _req_id=req_id, _key=post_key):
+            if _req_id == self._comments_request_id and self._comments_inflight_key == _key:
+                self._comments_inflight_key = None
+            if _req_id != self._comments_request_id or _key != self._current_detail_post_key:
+                return
+            detail_view = getattr(self, "_detail_view", None)
+            if detail_view is not None:
+                detail_view.set_comments_error(str(error or ""))
+
+        self._comments_task_mgr.execute_task(
+            f"pawchive_comments_{req_id}",
+            TaskConfig(
+                task_func=fetcher,
+                args=(service_name, creator_id, post_id),
+                success_callback=_on_success,
+                error_callback=_on_error,
+                show_tooltip=False,
+                show_success_info=False,
+                show_error_info=False,
+            ),
+        )
 
     def _on_group_detail_requested(self, group, anchor):
         """组头详情按钮：复用同一个 TextBrowser，只 setText + 按按钮定位。
@@ -547,7 +639,20 @@ class PawchiveGridTab(QFrame):
         结果上再夹一次到宿主窗口矩形内，并按可用宽度收紧内容。
         """
         flyout = self._ensure_detail_flyout()
-        self._detail_view.set_text(self._post_detail_text(group))
+        post_key = self._post_key_for_group(group)
+        switching_post = post_key != self._current_detail_post_key
+        self._current_detail_post_key = post_key
+        if switching_post and self._comments_inflight_key != post_key:
+            self._comments_inflight_key = None
+        post_html = self._post_detail_text(group)
+        cached = self._comments_cache.get(post_key)
+        self._detail_view.set_post(
+            post_key,
+            post_html,
+            cached_comments=cached,
+        )
+        if cached is None:
+            self._on_detail_comments_requested(post_key)
         host = self.window()
         available_width = 520
         if host is not None:
@@ -571,52 +676,7 @@ class PawchiveGridTab(QFrame):
     @staticmethod
     def _post_detail_text(group) -> str:
         """帖内容 → 可直接 ``setHtml`` 的片段（正文按 HTML 渲染，元信息转义）。"""
-        import html as _html
-
-        items = list(getattr(group, "items", None) or ())
-        post = getattr(items[0], "post", None) if items else None
-        raw = dict(getattr(post, "raw", None) or {})
-        body = ""
-        for key in ("content", "description", "body", "text"):
-            value = raw.get(key)
-            if isinstance(value, str) and value.strip():
-                body = value.strip()
-                break
-        title = str(getattr(post, "title", "") or group.title or "")
-        muted = PawchiveUiPalette.current().muted_text
-        parts: list[str] = []
-        if title:
-            parts.append(f"<h3 style='margin:0 0 4px 0;'>{_html.escape(title)}</h3>")
-        parts.append(
-            f"<p style='margin:0 0 6px 0; color:{muted};'>"
-            + _html.escape(
-                _tr_or("pawchive.grid.post_meta", "{published} · {count}").format(
-                    published=group.published or "-", count=group.count
-                )
-            )
-            + "</p>"
-        )
-        tags = str(getattr(post, "tags", "") or "").strip()
-        if tags:
-            parts.append(
-                "<p style='margin:0 0 8px 0;'><b>"
-                + _html.escape(_tr_or("pawchive.post.tags", "Tags"))
-                + ":</b> "
-                + _html.escape(tags)
-                + "</p>"
-            )
-        if body:
-            body_html = body
-            if "<" not in body_html:
-                body_html = _html.escape(body_html).replace("\n", "<br>")
-            parts.append(f"<div>{body_html}</div>")
-        else:
-            parts.append(
-                f"<p style='color:{muted};'>"
-                + _html.escape(_tr_or("pawchive.post.no_content", "No text content"))
-                + "</p>"
-            )
-        return "".join(parts)
+        return build_post_detail_html(group)
 
     def _sync_download_button(self):
         """下载按钮/badge 由 tabsbar 的单例工具栏呈现，tab 只发刷新通知。"""
@@ -832,9 +892,15 @@ class PawchiveGridTab(QFrame):
         viewer = getattr(self, "_viewer", None)
         if viewer is not None:
             viewer.apply_theme()
+        detail_view = getattr(self, "_detail_view", None)
+        if detail_view is not None:
+            detail_view.apply_theme()
 
     def shutdown(self):
         self.grid.shutdown()
+        task_mgr = getattr(self, "_comments_task_mgr", None)
+        if task_mgr is not None:
+            task_mgr.cleanup()
         viewer = getattr(self, "_viewer", None)
         if viewer is not None:
             viewer.hide()
@@ -1284,6 +1350,7 @@ class PawchiveTabsBar(QWidget):
 __all__ = [
     "PawchiveGridTab",
     "PawchivePageNav",
+    "PawchivePostDetailView",
     "PawchiveTabsBar",
     "load_zoom_index",
     "save_zoom_index",
