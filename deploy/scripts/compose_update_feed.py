@@ -289,10 +289,11 @@ def compose_release_from_changelogs(
     zh_sec = extract_changelog_section((root / "docs" / "changelog.md").read_text(encoding="utf-8"), ver)
     en_sec = extract_changelog_section((root / "docs" / "changelog_en.md").read_text(encoding="utf-8"), ver)
 
+    en_note = _join_blocks(f"## acggr-py `v{ver}`", en_sec, en_extra)
     zh_note = _join_blocks(f"## acggr-py `v{ver}`", zh_sec, zh_extra)
-    en_note = _join_blocks(f"## acggr-py `v{ver}` (English)", en_sec, en_extra)
-    release_body = f"{zh_note}\n\n{en_note}\n"
-    return release_body, {"zh_CN": zh_note, "en_US": en_note}
+    zh_release_block = _join_blocks(f"## acggr-py `v{ver}` (简体中文)", zh_sec, zh_extra)
+    release_body = f"{en_note}\n\n{zh_release_block}\n"
+    return release_body, {"en_US": en_note, "zh_CN": zh_note}
 
 
 def read_body(args) -> str:
@@ -323,7 +324,7 @@ def build_feed(
             if norm and cleaned:
                 clean_i18n[norm] = cleaned
 
-    primary_notes = clean_i18n.get("zh_CN") if clean_i18n else body
+    primary_notes = clean_i18n.get("en_US") if clean_i18n else body
     if primary_notes is None:
         primary_notes = next(iter(clean_i18n.values()), body)
 
@@ -412,7 +413,7 @@ def main() -> int:
     if args.from_changelog:
         try:
             _, notes_i18n = compose_release_from_changelogs(raw_tag, root=repo_root)
-            body = notes_i18n["zh_CN"]
+            body = notes_i18n["en_US"]
         except ValueError as exc:
             if args.fallback_body_file and pathlib.Path(args.fallback_body_file).is_file():
                 print(f"warning: historical tag fallback ({exc})", file=sys.stderr)

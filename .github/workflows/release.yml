@@ -105,6 +105,7 @@ jobs:
             ;;
         esac
 
+        # Derives single release body from docs/changelog*.md (English first, Chinese second).
         python3 deploy/scripts/compose_update_feed.py \
           --compose-release-body \
           --tag "$TAG_NAME" \
