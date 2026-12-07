@@ -1210,8 +1210,21 @@ class PawchiveInterface(QFrame):
         self._env_probe_timeout.setSingleShot(True)
         self._env_probe_timeout.setInterval(PROBE_TIMEOUT_MS)
         self._env_probe_timeout.timeout.connect(self._on_env_probe_timeout)
-        theme_mgr.subscribe(self._apply_shell_theme)
-        self.destroyed.connect(self._on_interface_destroyed)
+        import weakref
+
+        weak_self = weakref.ref(self)
+
+        def _on_theme(*args) -> None:
+            owner = weak_self()
+            if owner is not None:
+                owner._apply_shell_theme(*args)
+
+        def _cleanup_theme(_obj=None) -> None:
+            theme_mgr.unsubscribe(_on_theme)
+
+        self._theme_listener = _on_theme
+        theme_mgr.subscribe(_on_theme)
+        self.destroyed.connect(_cleanup_theme)
         QTimer.singleShot(0, self._kickoff_viewer_speed_probe)
 
     def _kickoff_viewer_speed_probe(self) -> None:
@@ -1249,7 +1262,14 @@ class PawchiveInterface(QFrame):
     def _on_interface_destroyed(self, _obj=None) -> None:
         if self._tour_overlay is not None:
             self._tour_overlay.dismiss()
+        listener = getattr(self, "_theme_listener", None)
+        if listener is not None:
+            theme_mgr.unsubscribe(listener)
         theme_mgr.unsubscribe(self._apply_shell_theme)
+
+    def closeEvent(self, event) -> None:
+        self._on_interface_destroyed()
+        super().closeEvent(event)
 
     def start_tour(self, *, replay: bool = False) -> bool:
         """Launch the Pawchive 7-step spotlight tour (waits until author DB gate clears)."""
@@ -2652,6 +2672,13 @@ class PawchiveInterface(QFrame):
 
     def _apply_shell_theme(self, *_args) -> None:
         """Apply theme QSS to the Pawchive shell, tab strip and pagination control."""
+        try:
+            from shiboken6 import isValid as _qt_is_valid
+        except ImportError:
+            def _qt_is_valid(obj) -> bool:
+                return obj is not None
+        if not _qt_is_valid(self):
+            return
         builder = getattr(
             pawchive_style,
             "build_pawchive_shell_stylesheet",
@@ -2661,7 +2688,7 @@ class PawchiveInterface(QFrame):
             self.setStyleSheet(builder())
         except Exception:  # noqa: BLE001 - missing theme section must not break page
             pass
-        if hasattr(self, "tab_bar"):
+        if hasattr(self, "tab_bar") and _qt_is_valid(self.tab_bar):
             tokens = read_templated_qss_tokens(TAB_STRIP_QSS_PATH, current_tab_theme_name())
             palette = pawchive_style.PawchiveUiPalette.current()
             self.tab_bar.apply_palette(
@@ -2669,7 +2696,7 @@ class PawchiveInterface(QFrame):
                 accent=QColor(tokens["TAB_ACCENT"]),
             )
         nav = getattr(self, "page_nav", None)
-        if nav is not None:
+        if nav is not None and _qt_is_valid(nav):
             nav.apply_theme()
             self._place_page_nav()
         self._update_filter_badge()
