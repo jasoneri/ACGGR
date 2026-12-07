@@ -9,6 +9,7 @@ Uses widget-scoped ``QShortcut`` and host ``resizeEvent`` hooks for event safety
 """
 from __future__ import annotations
 
+import contextlib
 import html
 import os
 import typing as t
@@ -296,6 +297,8 @@ class _TourMascotWidget(QWidget):
         self._bounce_anim.valueChanged.connect(self._on_bounce)
 
     def _read_svg_bytes(self) -> QByteArray | None:
+        with contextlib.suppress(ImportError):
+            import res.material_ct  # noqa: F401
         for res_path in (TOUR_MASCOT_RESOURCE, APP_SPLASH_RESOURCE):
             qfile = QFile(res_path)
             if qfile.open(QFile.OpenModeFlag.ReadOnly):
