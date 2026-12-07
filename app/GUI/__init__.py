@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QWidget, QSpinBox,
 )
 from PySide6.QtCore import QCoreApplication, QEventLoop, QRect, QSize, Qt, QTimer, qtTrId
-from PySide6.QtGui import QColor, QIcon
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut
 from core._notice_filter import install_qfluentwidgets_notice_filter
 
 install_qfluentwidgets_notice_filter()
@@ -23,7 +23,7 @@ from qfluentwidgets import (
     NavigationItemPosition, FluentWindow, qrouter,
     LineEdit, PasswordLineEdit,
     FluentIcon as FIF, InfoBar, InfoBarPosition,
-    PushButton, ScrollArea, SpinBox, ComboBox, BodyLabel, IndeterminateProgressRing,
+    PushButton, PushSettingCard, ScrollArea, SpinBox, ComboBox, BodyLabel, IndeterminateProgressRing,
     PrimaryPushSettingCard, SwitchButton, TabCloseButtonDisplayMode, Theme,
 )
 from qfluentwidgets.components.widgets.spin_box import SpinBoxBase
@@ -565,10 +565,12 @@ class SettingInterface(QFrame):
         self._pending_config_data: dict | None = None
         self.danbooru_group_card = None
         self.comfy_card = None
+        self.danbooru_guide_card = None
         self.jsoneri_group_card = None
         self.imgpalace_card = None
         self.script_entry_group_card = None
         self.redis_group_card = None
+        self.pawchive_guide_card = None
         self.setObjectName("SettingInterface")
         self.setupUi()
 
@@ -998,16 +1000,28 @@ class SettingInterface(QFrame):
         self._yield_splash_paint()
 
     def _build_danbooru_page(self) -> None:
-        """Danbooru tab: save path/type/concurrency + ComfyUI host (danbooru-only)."""
+        """Danbooru tab: save path/type/concurrency + ComfyUI host + guide replay."""
         self.danbooru_group_card = DanbooruGroupCard(self)
         self.comfy_card = ComfyGroupCard(self)
         self.comfyHostCompleter = self._install_history_completer(
             self.comfy_card.hostEdit, acggr_cfg.histories.comfy_host,
         )
         self.comfy_card.hostEdit.editingFinished.connect(self._on_comfy_host_committed)
+        self.danbooru_guide_card = PushSettingCard(
+            text=qtTrId("settings.guide.replay_button"),
+            icon=FIF.HELP,
+            title=qtTrId("settings.guide.danbooru_title"),
+            content=qtTrId("settings.guide.danbooru_hint"),
+            parent=self,
+        )
+        self.danbooru_guide_card.setObjectName("DanbooruGuideReplayCard")
+        self.danbooru_guide_card.setIconSize(20, 20)
+        self.danbooru_guide_card.hBoxLayout.setContentsMargins(24, 0, 8, 0)
+        self.danbooru_guide_card.clicked.connect(self._on_replay_danbooru_guide)
         layout = self._page_layout("danbooru")
         layout.addWidget(self.danbooru_group_card)
         layout.addWidget(self.comfy_card)
+        layout.addWidget(self.danbooru_guide_card)
         layout.addStretch(0)
 
     def _build_jsoneri_palaces_page(self) -> None:
@@ -1022,15 +1036,40 @@ class SettingInterface(QFrame):
         layout.addStretch(0)
 
     def _build_pawchive_page(self) -> None:
-        """Pawchive tab: entry cookie + save path + redis (endpoint/password)."""
+        """Pawchive tab: entry cookie + save path + redis + guide replay."""
         from app.GUI.settings_redis import RedisGroupCard
 
         self.script_entry_group_card = ScriptEntryGroupCard(self)
         self.redis_group_card = RedisGroupCard(self)
+        self.pawchive_guide_card = PushSettingCard(
+            text=qtTrId("settings.guide.replay_button"),
+            icon=FIF.HELP,
+            title=qtTrId("settings.guide.pawchive_title"),
+            content=qtTrId("settings.guide.pawchive_hint"),
+            parent=self,
+        )
+        self.pawchive_guide_card.setObjectName("PawchiveGuideReplayCard")
+        self.pawchive_guide_card.setIconSize(20, 20)
+        self.pawchive_guide_card.hBoxLayout.setContentsMargins(24, 0, 8, 0)
+        self.pawchive_guide_card.clicked.connect(self._on_replay_pawchive_guide)
         layout = self._page_layout("pawchive")
         layout.addWidget(self.script_entry_group_card)
         layout.addWidget(self.redis_group_card)
+        layout.addWidget(self.pawchive_guide_card)
         layout.addStretch(0)
+
+    def _on_replay_danbooru_guide(self) -> None:
+        self._request_tour_replay("danbooru")
+
+    def _on_replay_pawchive_guide(self) -> None:
+        self._request_tour_replay(_SCRIPT_ENTRY_DESCRIPTOR.slug)
+
+    def _request_tour_replay(self, key: str) -> None:
+        parent_win = self.parent_window
+        replay = getattr(parent_win, "replay_feature_tour", None)
+        if not callable(replay):
+            return
+        QTimer.singleShot(0, parent_win, lambda k=key: replay(k))
 
     def _sync_language_box(self):
         """Tick the combo to match the *stored* choice, not the resolved one.
@@ -2292,6 +2331,8 @@ class AcggrMainWindow(ScriptWindowBase):
         self._closing = False
         #: Non-blocking sidebar switch state (see ``_switch_via_nav``).
         self._pending_nav_key: str | None = None
+        self._pending_tour_replay_key: str | None = None
+        self._shortcut_cheatsheet = None
         self._nav_loading_shell: _InterfaceLoadingShell | None = None
         self._nav_prev_widget: QWidget | None = None
         # Self-owned dispatcher: no host window exists to hand one down, so the
@@ -2317,6 +2358,7 @@ class AcggrMainWindow(ScriptWindowBase):
         # ``start_post_first_paint_setup`` (see ``app.start``).
         self.initNavigation()
         self.initWindow()
+        self._install_shortcut_cheatsheet_hotkeys()
         self._create_startup_splash()
 
     def _setup_offscreen_shell(self):
@@ -2642,6 +2684,74 @@ class AcggrMainWindow(ScriptWindowBase):
         if self._nav_loading_shell is not None:
             self._nav_loading_shell.stop()
 
+    def _install_shortcut_cheatsheet_hotkeys(self) -> None:
+        """Bind ``?`` and ``Ctrl+/`` via C++-side ``QShortcut`` (zero eventFilter)."""
+        self._cheatsheet_shortcuts = []
+        ctx = Qt.ShortcutContext.ApplicationShortcut
+        q_sc = QShortcut(QKeySequence("?"), self)
+        q_sc.setContext(ctx)
+        q_sc.activated.connect(lambda: self.toggle_shortcut_cheatsheet(from_single_key=True))
+        self._cheatsheet_shortcuts.append(q_sc)
+
+        ctrl_sc = QShortcut(QKeySequence("Ctrl+/"), self)
+        ctrl_sc.setContext(ctx)
+        ctrl_sc.activated.connect(lambda: self.toggle_shortcut_cheatsheet(from_single_key=False))
+        self._cheatsheet_shortcuts.append(ctrl_sc)
+
+    def _any_tour_running(self) -> bool:
+        for iface in (self.danbooruInterface, *(getattr(self, d.attr_name, None) for d in SCRIPT_ENTRY_DESCRIPTORS)):
+            overlay = getattr(iface, "_tour_overlay", None) if iface is not None else None
+            if overlay is not None and overlay.isVisible():
+                return True
+        return False
+
+    def toggle_shortcut_cheatsheet(self, *, from_single_key: bool = False) -> bool:
+        """Open or close the read-only keyboard shortcut cheatsheet modal."""
+        from ui.qfluent.components.shortcut_cheatsheet import (
+            ShortcutCheatsheetDialog,
+            is_editable_focus_widget,
+        )
+
+        existing = self._shortcut_cheatsheet
+        if existing is not None:
+            try:
+                if existing.isVisible():
+                    existing.accept()
+                    return False
+            except RuntimeError:
+                self._shortcut_cheatsheet = None
+        if from_single_key and is_editable_focus_widget(QApplication.focusWidget()):
+            return False
+        if self._any_tour_running():
+            return False
+        dialog = ShortcutCheatsheetDialog(self)
+        self._shortcut_cheatsheet = dialog
+        dialog.finished.connect(lambda _res=0, dlg=dialog: self._forget_shortcut_cheatsheet(dlg))
+        dialog.open()
+        return True
+
+    def _forget_shortcut_cheatsheet(self, dialog) -> None:
+        if self._shortcut_cheatsheet is dialog:
+            self._shortcut_cheatsheet = None
+        try:
+            dialog.deleteLater()
+        except RuntimeError:
+            pass
+
+    def replay_feature_tour(self, key: str):
+        """Switch to ``key`` and replay its guided tour from step 1."""
+        if key not in self._INTERFACE_FACTORIES:
+            raise ValueError(f"unknown tour interface key: {key!r}")
+        if key in self._mounted_keys or OFFSCREEN_FLUENT_FALLBACK:
+            self._pending_tour_replay_key = None
+            interface = self._ensure_and_switch(key)
+            if not OFFSCREEN_FLUENT_FALLBACK:
+                self.navigationInterface.setCurrentItem(self._route_key_for(key))
+            QTimer.singleShot(80, interface, lambda iface=interface: iface.start_tour(replay=True))
+            return interface
+        self._pending_tour_replay_key = key
+        return self._switch_via_nav(key)
+
     def _switch_via_nav(self, key: str):
         """Sidebar click entry: mounted pages switch at once, first visits go skeleton-first.
 
@@ -2649,6 +2759,8 @@ class AcggrMainWindow(ScriptWindowBase):
         highlight and a spinner paint before the 1-2 s construction blocks the
         main thread. Programmatic callers use the synchronous ``_ensure_and_switch``.
         """
+        if self._pending_tour_replay_key is not None and self._pending_tour_replay_key != key:
+            self._pending_tour_replay_key = None
         if key in self._mounted_keys or OFFSCREEN_FLUENT_FALLBACK:
             self._pending_nav_key = None
             self._stop_loading_shell()
@@ -2683,6 +2795,9 @@ class AcggrMainWindow(ScriptWindowBase):
         self._stop_loading_shell()
         self._nav_prev_widget = None
         self.switchTo(interface)
+        if self._pending_tour_replay_key == key:
+            self._pending_tour_replay_key = None
+            QTimer.singleShot(120, interface, lambda iface=interface: iface.start_tour(replay=True))
         return interface
 
     def _register_nav_entry(self, key: str, icon, text: str, position, *, interface: QFrame | None):

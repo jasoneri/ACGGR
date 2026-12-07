@@ -294,6 +294,7 @@ class PawchiveConfig(_NoSharedThemeSection):
     favoriteAuthors = ConfigItem("Favorites", "Authors", [], restart=False)
     # L2 网格缩略图三档缩放的当前档位（0=128 / 1=208 / 2=288，见 app/GUI/pawchive/tabs.py）。
     grid_zoom_index = ConfigItem("Grid", "ZoomIndex", 1, restart=False)
+    tourCompletedVersion = ConfigItem("Tour", "CompletedVersion", 0, restart=False)
     fav: "PawchiveConfig.Favorites"
 
     class Favorites:
@@ -366,6 +367,7 @@ class DanbooruConfig(_NoSharedThemeSection):
     #: 「pin tab」的持久化顺序表：canonical query 列表，顺序即 pinTabsGroup 展示顺序。
     #: 只存 query，不存 tab_id —— tab_id 里的 counter 跨会话不稳定。
     tabPinTabs = ConfigItem("Tab", "PinTabs", [], restart=False)
+    tourCompletedVersion = ConfigItem("Tour", "CompletedVersion", 0, restart=False)
 
     @staticmethod
     def canonicalize_term(term: str) -> str:

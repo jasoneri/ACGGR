@@ -113,11 +113,6 @@ danbooru:
     concurrency_hint: Download task concurrency
     display_scale: Display Scale
     display_scale_hint: Control preview viewer area
-    viewer_source_mode: Display Clarity
-    viewer_source_mode_hint: Auto picks by measured speed; you can pin Original or Thumbnail
-    viewer_source_mode_auto: Auto
-    viewer_source_mode_on: Original
-    viewer_source_mode_off: Thumbnail
     hide_unpreviewable: Hide Unpreviewable
     hide_unpreviewable_hint: Skip list entries with no renderable content; viewer previous/next follows
     save_mode:
@@ -129,6 +124,11 @@ danbooru:
     title: Danbooru Config
     viewer_default_pin: Default Pin
     viewer_default_pin_hint: Open the image viewer with pin (always on top) checked
+    viewer_source_mode: Display Clarity
+    viewer_source_mode_auto: Auto
+    viewer_source_mode_hint: Auto picks by measured speed; you can pin Original or Thumbnail
+    viewer_source_mode_off: Thumbnail
+    viewer_source_mode_on: Original
   export:
     ai_merge: AI Merge Prompt
     clear_attached: Clear attached image (Attached-tags)
@@ -166,7 +166,7 @@ danbooru:
     group_exists: 'Favorite group already exists: {name}'
     group_missing: 'Favorite group does not exist: {name}'
     group_name_empty: Favorite group name cannot be empty
-    group_name_reserved: 'Favorite group name cannot be {name}'
+    group_name_reserved: Favorite group name cannot be {name}
     group_rename_default: The default favorite group cannot be renamed
     move_to: 'Move to:'
     save: Save favorites
@@ -202,7 +202,7 @@ danbooru:
   pagination:
     hint_home: 'Home results are very large: add tags before jumping deep; the range is limited by a soft cap'
     hint_large: '{total} pages total (site cap {cap}); deep pages may be slow'
-    hint_pending: 'Total page count is not ready yet; enter a page number to try jumping'
+    hint_pending: Total page count is not ready yet; enter a page number to try jumping
     hint_total: '{total} pages total'
     invalid: Enter a valid page number
     jump: Jump
@@ -261,6 +261,7 @@ danbooru:
       notes: Comfy configuration notes
       queued: Queued · {preset}
       running: Running
+    current_img_unavailable: CurrentImg has no usable image; cannot export a Comfy source_image (WD14 / img2img)
     export_panel_required: Open the Tag Export panel before attaching
     no_post_to_attach: No post is available to attach
     no_post_to_export: No post is available to export
@@ -270,7 +271,6 @@ danbooru:
     prompt_format_warnings: Prompt contains format warnings
     prompt_model_reference: Prompt contains an unsupported model reference
     prompt_required: Enter a Prompt first
-    current_img_unavailable: CurrentImg has no usable image; cannot export a Comfy source_image (WD14 / img2img)
     source_image_write_failed: 'Failed to write Comfy source_image: {path}'
     unknown_error: Unknown error
     wd14:
@@ -485,6 +485,12 @@ settings:
     theme_toggle: Light / dark mode
     title: General
     viewer_card: Image Viewer
+  guide:
+    danbooru_hint: Walk through search, tag favorites, pinned tabs, box-select, and batch download anytime
+    danbooru_title: Danbooru user guide
+    pawchive_hint: Walk through creator search, platform filters, exclude rules, works grid, and batch download anytime
+    pawchive_title: Pawchive user guide
+    replay_button: Replay guide
   import_from_cgs:
     already_imported: Already imported; nothing new
     failed: CGS configuration import failed
@@ -542,6 +548,84 @@ settings:
     skipped_toast: Skipped {version}; the next release will prompt again
     up_to_date: Up to date ({version})
     view_details: What is new
+shortcuts:
+  danbooru:
+    close_tab: Close active search tab
+    extra_search: Append first extra filter & search
+    sort_score: Switch to score descending order
+    toggle_fav: Favorite / unfavorite active query
+  dialog:
+    close: Close
+    footer_hint: 'Tip: Single-key & keypad shortcuts only fire outside text inputs; press ? or Esc to close'
+    title: Keyboard shortcuts
+  global:
+    cheatsheet: Toggle this shortcuts cheatsheet
+    tour_nav: Tour back / next / skip
+  group:
+    danbooru_grid: Danbooru grid & tabs
+    global: Global & guided tour
+    viewer: Detail Viewer (Danbooru & Pawchive)
+  key:
+    middle_click: Middle click
+    wheel: Wheel
+  viewer:
+    close: Close detail viewer
+    download: Download current media
+    jump_tag: Jump to first Character / Artist / Copyright tag (Danbooru)
+    navigate: Previous / next item
+    play_pause: Play / pause video
+tour:
+  action:
+    finish: Get started
+    next: Next
+    prev: Back
+    skip: Skip
+  danbooru:
+    step_download_body: "+ Select cards and click Download to batch submit (badge tracks count)\n+ Folder button opens the save directory; menu button merges modifier folders"
+    step_download_hint: Replay this guide anytime from Settings → Danbooru
+    step_download_title: Merge folders & batch download
+    step_export_body: "+ Click any tag on the left rail to open a new search tab immediately\n+ Click the top-left button to open Tag Export for grouped prompts and attachments"
+    step_export_hint: Configure AI Provider / ComfyUI in Settings to unlock prompt refinement and generation
+    step_export_title: Tag jump & Tag Export panel
+    step_favorites_body: "+ Organize saved tags into groups with Ctrl/Shift batch moves and custom labels\n+ Configure an AI Provider to batch-translate favorite tags from the toolbar"
+    step_favorites_hint: Right-click the search input to pick from your favorite groups
+    step_favorites_title: Favorite groups & translation
+    step_grid_body: "+ Click a card to open the detail viewer, or drag empty space to box-select\n+ Right-click to clear earlier pages and free RAM; middle-click closes the active tab"
+    step_grid_hint: 'Keypad Num4/5/6 outside inputs: append filter, favorite query, sort by score'
+    step_grid_title: Gallery selection & power shortcuts
+    step_page_nav_body: "+ Click the bottom-right page pill to jump directly to any page\n+ Or simply scroll down to auto-load the next page"
+    step_page_nav_hint: Press ? or Ctrl+/ anytime to open the keyboard shortcuts cheatsheet
+    step_page_nav_title: Floating page navigation
+    step_search_body: "+ Enter space-separated English tags, or translate localized keywords into official tags\n+ Typing reveals the + button on the left to append filters like score:>50 or -rating:e"
+    step_search_hint: Right-click input for history and favorites; empty search opens home to pass challenge
+    step_search_title: Search, translate & extra filters
+    step_tabs_body: "+ Keep multiple search tabs open side by side\n+ Right-click any tab to pin it to the left rail for auto-restore on launch"
+    step_tabs_hint: Click the pin icon on the left rail to open a quick list when many tabs are pinned
+    step_tabs_title: Multi-tab & pinned rail
+    step_viewer_body: "+ Clicking any card opens this floating viewer; toggle the left pin icon to keep it on top\n+ ←/→ or wheel to browse, ↓ to download, ↑/Esc or middle-click to close"
+    step_viewer_hint: Keypad Num1/2/3 inside viewer jumps to the first Character, Artist, or Copyright tag
+    step_viewer_title: Detail Viewer & shortcuts
+  pawchive:
+    gate_blocked: Download the local creators database first before running the Pawchive guide
+    step_controls_body: "+ Switch sort order and thumbnail zoom inside a creator's works grid\n+ Open the checkbox menu to select all visible or auto-page across a date range"
+    step_controls_hint: These toolbar controls stay anchored at the top and always act on the active creator tab
+    step_controls_title: Sort, zoom & date-range select
+    step_download_body: "+ Click the primary button to submit selected items to aria2 (badge shows count)\n+ Click the folder button to open the save directory directly"
+    step_download_hint: Adjust save paths, cookies, or replay this guide anytime in Settings → Pawchive
+    step_download_title: Batch download & save folder
+    step_filter_body: "+ Configure YAML title or filename regexes (exclude or keep-only)\n+ The badge shows active rule counts and live-filters open tabs"
+    step_filter_hint: Expand in-dialog examples anytime; click OK to validate and apply live
+    step_filter_title: Global filter rules
+    step_search_body: "+ Search the local creator database instantly by name or ID\n+ Toggle the heart button to filter down to favorited creators"
+    step_search_hint: Right-click any creator row to favorite them or open their source profile in your browser
+    step_search_title: Search & favorite creators
+    step_services_body: "+ Click a platform pill (Fanbox, Patreon, Fantia, etc.) to filter by source\n+ Combines cleanly with keyword search and favorites"
+    step_services_title: Filter by platform
+    step_table_body: "+ Double-click any creator row to open their works grid tab\n+ Click cards to preview full media; downloaded items are auto-marked"
+    step_table_hint: Opening multiple creators reveals a top tab strip for instant switching
+    step_table_title: Open creator works grid
+    step_toggle_body: "+ Jump back to the creator table anytime while browsing works\n+ Click again to return straight to your open works tab"
+    step_toggle_title: Switch creators & works
 website:
   release_page:
     inaccessible: <a href="%s">Release page</a> inaccessible<br>Refer to📒Extra Notes Section 2 for [%s] resolution

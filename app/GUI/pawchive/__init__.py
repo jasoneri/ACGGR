@@ -1126,6 +1126,9 @@ class PawchiveInterface(QFrame):
         self._gate = PawchiveGateLayer(self)
         self._gate.download_requested.connect(self._download_authors_db)
         self._gate_ready = False
+        self._tour_overlay = None
+        self._auto_tour_scheduled = False
+        self._tour_restore_l2 = False
         self._fts_ensure_started = False
         self._db_bg_refresh_started = False
         self._download_busy = False
@@ -1183,7 +1186,61 @@ class PawchiveInterface(QFrame):
             pass
 
     def _on_interface_destroyed(self, _obj=None) -> None:
+        if self._tour_overlay is not None:
+            self._tour_overlay.dismiss()
         theme_mgr.unsubscribe(self._apply_shell_theme)
+
+    def start_tour(self, *, replay: bool = False) -> bool:
+        """Launch the Pawchive 7-step spotlight tour (waits until author DB gate clears)."""
+        from .tour import (
+            build_pawchive_tour_steps,
+            mark_pawchive_tour_seen,
+            should_auto_start_pawchive_tour,
+        )
+        from ui.qfluent.components.tour import CoachmarkTourOverlay
+
+        if self._gate.isVisible() or not self._gate_ready:
+            if replay:
+                InfoBar.warning(
+                    title="",
+                    content=qtTrId("tour.pawchive.gate_blocked"),
+                    orient=Qt.Orientation.Horizontal,
+                    isClosable=True,
+                    position=InfoBarPosition.TOP,
+                    duration=3500,
+                    parent=self,
+                )
+            return False
+        if not replay and not should_auto_start_pawchive_tour():
+            return False
+        if self._tour_overlay is None:
+            self._tour_overlay = CoachmarkTourOverlay(self)
+        self._tour_restore_l2 = self.is_l2_active()
+        steps = build_pawchive_tour_steps(self)
+
+        def _on_done(_reason: str) -> None:
+            mark_pawchive_tour_seen()
+            if self._tour_restore_l2 and self.works_bar is not None and self.works_bar.active_tab() is not None:
+                self._switch_to_l2()
+            self._tour_restore_l2 = False
+
+        return self._tour_overlay.start(steps, on_complete=_on_done)
+
+    def _maybe_schedule_first_run_tour(self) -> None:
+        if self._auto_tour_scheduled or not self._gate_ready or self._gate.isVisible():
+            return
+        from .tour import should_auto_start_pawchive_tour
+
+        if not should_auto_start_pawchive_tour():
+            return
+        self._auto_tour_scheduled = True
+        QTimer.singleShot(300, self, self._run_first_run_tour)
+
+    def _run_first_run_tour(self) -> None:
+        if not self.isVisible() or not self._gate_ready or self._gate.isVisible():
+            self._auto_tour_scheduled = False
+            return
+        self.start_tour(replay=False)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1201,6 +1258,8 @@ class PawchiveInterface(QFrame):
         self._place_page_nav()
         if self._env_notice_bars:
             self._place_env_notices()
+        if self._tour_overlay is not None and self._tour_overlay.isVisible():
+            self._tour_overlay.sync_geometry()
 
     def eventFilter(self, watched, event):
         if watched is getattr(self, "content_shell", None) and event.type() == QEvent.Type.Resize:
@@ -1921,6 +1980,7 @@ class PawchiveInterface(QFrame):
         if self._gate_ready:
             self._maybe_schedule_db_bg_refresh()
             self._refresh_env_notice()
+            self._maybe_schedule_first_run_tour()
             return
         ok, db_reason = pawchive_db_valid(authors_db_path())
         if not ok:
@@ -1935,6 +1995,7 @@ class PawchiveInterface(QFrame):
         self._ensure_fts_background()
         self._maybe_schedule_db_bg_refresh()
         self._refresh_env_notice()
+        self._maybe_schedule_first_run_tour()
 
     def _maybe_schedule_db_bg_refresh(self) -> None:
         """本地库合格但超过 7 天：本会话内一次性静默后台刷新（SWR）。
@@ -2149,6 +2210,8 @@ class PawchiveInterface(QFrame):
             except RuntimeError:
                 continue
             y -= bar.height() + _ENV_NOTICE_SPACING
+        if self._tour_overlay is not None and self._tour_overlay.isVisible():
+            self._tour_overlay.raise_()
 
     def _on_env_notice_closed(self, kind: str, bar):
         """提示条关闭（用户叉掉或到时淡出）：从账本移除并静音该 kind。"""
@@ -2230,6 +2293,7 @@ class PawchiveInterface(QFrame):
             self._gate.dismiss(self.rect())
             if self.table_window is not None:
                 self.table_window.reload()
+            self._maybe_schedule_first_run_tour()
             return
         errors = "；".join(result.errors) or qtTrId("pawchive.error.unknown_reason")
         self._gate.apply_state(message=qtTrId("pawchive.download.failed_multi").format(errors=errors), show_download=True, busy=False)

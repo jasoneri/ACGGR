@@ -101,6 +101,9 @@ class PageNavController(QObject):
         y = max(0, host_rect.height() - fab_size.height() - self._margin)
         self._fab.move(x, y)
         self._fab.raise_()
+        overlay = getattr(self._host, "_tour_overlay", None)
+        if overlay is not None and overlay.isVisible():
+            overlay.raise_()
         # Keep open panel pinned inside host after resize / FAB move.
         panel = self._fab._panel
         if panel is not None and panel.isVisible():

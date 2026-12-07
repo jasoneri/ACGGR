@@ -243,6 +243,9 @@ class DanbooruInterface(QFrame):
         self.image_viewer.middle_click_closed.connect(self.tab_mgr.note_middle_click_close)
         self._infobars_by_key = {}
         self._favorites_state_cache = None
+        self._tour_overlay = None
+        self._tour_viewer_session = None
+        self._auto_tour_scheduled = False
         self.download_result_signal.connect(self.download_controller.on_download_result)
         self.image_viewer.tag_clicked.connect(self._open_tag_jump_tab)
         self.image_viewer.export_panel_requested.connect(self._open_tag_export_panel)
@@ -1443,6 +1446,48 @@ class DanbooruInterface(QFrame):
     def notify_download_result(self, md5_value: str, success: bool):
         self.download_result_signal.emit(md5_value, success)
 
+    def start_tour(self, *, replay: bool = False) -> bool:
+        """Launch the Danbooru 8-step spotlight tour (always runs when ``replay=True``)."""
+        from .tour import (
+            build_danbooru_tour_steps,
+            mark_danbooru_tour_seen,
+            should_auto_start_danbooru_tour,
+        )
+        from ui.qfluent.components.tour import CoachmarkTourOverlay
+
+        if not replay and not should_auto_start_danbooru_tour():
+            return False
+        if self._tour_overlay is None:
+            self._tour_overlay = CoachmarkTourOverlay(self)
+        if self._tour_viewer_session is not None:
+            self._tour_viewer_session.close_if_demo()
+        steps, session = build_danbooru_tour_steps(self)
+        self._tour_viewer_session = session
+
+        def _on_done(_reason: str) -> None:
+            session.close_if_demo()
+            if self._tour_viewer_session is session:
+                self._tour_viewer_session = None
+            mark_danbooru_tour_seen()
+
+        return self._tour_overlay.start(steps, on_complete=_on_done)
+
+    def _maybe_schedule_first_run_tour(self) -> None:
+        if self._auto_tour_scheduled:
+            return
+        from .tour import should_auto_start_danbooru_tour
+
+        if not should_auto_start_danbooru_tour():
+            return
+        self._auto_tour_scheduled = True
+        QtCore.QTimer.singleShot(280, self, self._run_first_run_tour)
+
+    def _run_first_run_tour(self) -> None:
+        if not self.isVisible():
+            self._auto_tour_scheduled = False
+            return
+        self.start_tour(replay=False)
+
     def showEvent(self, event):
         super().showEvent(event)
         if not getattr(self, "_viewer_speed_probe_scheduled", False):
@@ -1450,15 +1495,25 @@ class DanbooruInterface(QFrame):
             _schedule_viewer_speed_probe(self)
         self.page_nav.reposition()
         self.page_nav.schedule_reposition()
+        if self._tour_overlay is not None and self._tour_overlay.isVisible():
+            self._tour_overlay.raise_()
+        self._maybe_schedule_first_run_tour()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.tab_mgr.sync_bar_width()
         self.tab_mgr.sync_pin_group()
         self.page_nav.reposition()
+        if self._tour_overlay is not None and self._tour_overlay.isVisible():
+            self._tour_overlay.sync_geometry()
 
     def closeEvent(self, event):
         try:
+            if self._tour_overlay is not None:
+                self._tour_overlay.dismiss()
+            if self._tour_viewer_session is not None:
+                self._tour_viewer_session.close_if_demo()
+                self._tour_viewer_session = None
             theme_mgr.unsubscribe(self._apply_theme)
             self.image_viewer.hide()
             self.video_proxy.close()

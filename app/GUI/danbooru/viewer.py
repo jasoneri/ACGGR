@@ -555,7 +555,7 @@ class DanbooruImageViewer(ViewerChromeMixin, QWidget):
             self.download_requested.emit(self.post)
 
     def _sync_native_topmost(self, keep_on_top: bool):
-        if sys.platform != "win32" or not self.isVisible():
+        if sys.platform != "win32" or not self.isVisible() or QApplication.platformName() == "offscreen":
             return
         try:
             import win32con
@@ -571,7 +571,7 @@ class DanbooruImageViewer(ViewerChromeMixin, QWidget):
 
     def _refresh_native_input_surface(self):
         """Resync Windows layered-window hit testing after first show / flag rebuild."""
-        if sys.platform != "win32" or not self.isVisible():
+        if sys.platform != "win32" or not self.isVisible() or QApplication.platformName() == "offscreen":
             return
         try:
             import win32con

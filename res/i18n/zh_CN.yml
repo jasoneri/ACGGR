@@ -113,11 +113,6 @@ danbooru:
     concurrency_hint: 下载任务并发数
     display_scale: 图片展示缩放
     display_scale_hint: 控制 图片viewer 的展示面积
-    viewer_source_mode: 显示清晰度
-    viewer_source_mode_hint: 自动按实测网速选择，也可固定为原图或缩略图
-    viewer_source_mode_auto: 自动
-    viewer_source_mode_on: 原图
-    viewer_source_mode_off: 缩略图
     hide_unpreviewable: 隐藏不可预览
     hide_unpreviewable_hint: 列表不显示没有可渲染内容的条目，图片viewer 上/下一张同步跳过
     save_mode:
@@ -129,6 +124,11 @@ danbooru:
     title: Danbooru 配置
     viewer_default_pin: 默认置顶
     viewer_default_pin_hint: 启动后打开 图片viewer 时 pin（置顶）默认勾选
+    viewer_source_mode: 显示清晰度
+    viewer_source_mode_auto: 自动
+    viewer_source_mode_hint: 自动按实测网速选择，也可固定为原图或缩略图
+    viewer_source_mode_off: 缩略图
+    viewer_source_mode_on: 原图
   export:
     ai_merge: AI 合并 Prompt
     clear_attached: 清除附着图（Attached-tags）
@@ -166,7 +166,7 @@ danbooru:
     group_exists: '收藏组已存在: {name}'
     group_missing: '收藏组不存在: {name}'
     group_name_empty: 收藏组名称不能为空
-    group_name_reserved: '收藏组名称不能是 {name}'
+    group_name_reserved: 收藏组名称不能是 {name}
     group_rename_default: 默认收藏组不可重命名
     move_to: '移动到:'
     save: 保存收藏
@@ -261,6 +261,7 @@ danbooru:
       notes: Comfy 配置说明
       queued: 排队中 · {preset}
       running: 执行中
+    current_img_unavailable: CurrentImg 没有可用图像，无法导出 Comfy source_image（WD14 / img2img）
     export_panel_required: 请先打开 Tag 导出面板再附着
     no_post_to_attach: 当前没有可附着的 post
     no_post_to_export: 当前没有可导出的 post
@@ -270,7 +271,6 @@ danbooru:
     prompt_format_warnings: 提示词包含格式警告
     prompt_model_reference: 提示词包含不支持的模型引用
     prompt_required: 请先填写 Prompt
-    current_img_unavailable: CurrentImg 没有可用图像，无法导出 Comfy source_image（WD14 / img2img）
     source_image_write_failed: 'Comfy source_image 写入失败: {path}'
     unknown_error: 未知错误
     wd14:
@@ -485,6 +485,12 @@ settings:
     theme_toggle: 日间 / 夜间模式
     title: 常规设置
     viewer_card: 图片查看器
+  guide:
+    danbooru_hint: 逐步引导搜索转换、标签收藏、分栏置顶、网格框选与批量下载，可随时重复观看
+    danbooru_title: Danbooru 使用指引
+    pawchive_hint: 逐步引导作者库检索、平台筛选、过滤规则、作品网格与批量下载，可随时重复观看
+    pawchive_title: Pawchive 使用指引
+    replay_button: 回放指引
   import_from_cgs:
     already_imported: 已导入过，无新增项
     failed: CGS 配置导入失败
@@ -542,6 +548,84 @@ settings:
     skipped_toast: 已跳过 {version}，下个新版本会再提示
     up_to_date: 已是最新版本（{version}）
     view_details: 更新详情
+shortcuts:
+  danbooru:
+    close_tab: 关闭当前搜索标签页
+    extra_search: 追加首个「额外输入」条件并搜索
+    sort_score: 切换为「评分逆序」排序
+    toggle_fav: 收藏 / 取消收藏当前搜索词
+  dialog:
+    close: 关闭
+    footer_hint: 提示：单键与小键盘快捷键仅在输入框非激活状态生效；再次按 ? 或 Esc 关闭
+    title: 快捷键速查
+  global:
+    cheatsheet: 打开 / 关闭快捷键速查
+    tour_nav: 引导上一步 / 下一步 / 跳过
+  group:
+    danbooru_grid: Danbooru 网格与标签页
+    global: 全局与新手引导
+    viewer: 详情浮窗 Viewer（Danbooru & Pawchive）
+  key:
+    middle_click: 鼠标中键
+    wheel: 滚轮
+  viewer:
+    close: 关闭详情浮窗
+    download: 下载当前资源
+    jump_tag: 直跳首个角色 / 画师 / 作品标签（Danbooru）
+    navigate: 上一张 / 下一张
+    play_pause: 播放 / 暂停视频
+tour:
+  action:
+    finish: 开始使用
+    next: 下一步
+    prev: 上一步
+    skip: 跳过
+  danbooru:
+    step_download_body: "+ 勾选卡片后点下载按钮批量提交，角标实时显示已选数量\n+ 文件夹按钮直达保存目录，左侧功能菜单可一键整合带条件目录"
+    step_download_hint: 随时可在「设置 → Danbooru」中重播本指引
+    step_download_title: 整合目录与批量下载
+    step_export_body: "+ 点击左侧任意标签直接开新页搜索对应词条\n+ 点左上角导出按钮打开 Tag 导出面板，分组拼装 Prompt 与附着图"
+    step_export_hint: 设置中配好 AI / ComfyUI 后，导出面板会解锁润色与生图控件
+    step_export_title: 标签直跳与 Tag 导出面板
+    step_favorites_body: "+ 集中管理收藏标签分组，支持 Ctrl/Shift 批量移组与改展示名\n+ 配置 AI Provider 后可用右上角图标批量翻译收藏词条"
+    step_favorites_hint: 搜索框右键菜单会按分组展示已收藏标签
+    step_favorites_title: 标签收藏与分组管理
+    step_grid_body: "+ 单击卡片呼出详情浮窗，在网格空白处拖拽可框选多张卡片\n+ 长页浏览可右键「清除此页前图片」释放内存，中键关闭当前标签页"
+    step_grid_hint: 非输入态下小键盘 Num4/5/6：追加条件、收藏当前词、按评分逆序
+    step_grid_title: 瀑布流框选与效率操作
+    step_page_nav_body: "+ 点击右下角悬浮页码呼出快跳面板，支持页码直达\n+ 也可直接滚动到底部，自动加载下一页"
+    step_page_nav_hint: 随时按 ? 或 Ctrl+/ 可呼出全部快捷键速查
+    step_page_nav_title: 悬浮页码快跳
+    step_search_body: "+ 输入英文 Tag 回车搜索，或输入中文点翻译图标转为官方标签\n+ 输入后左侧现 + 按钮，可快速追加 score:>50、-rating:e 等条件"
+    step_search_hint: 右键输入框直达历史与收藏分组，空词搜索可进首页过盾
+    step_search_title: 搜索、中文转换与额外条件
+    step_tabs_body: "+ 支持同时开启多个搜索标签页，互不干扰\n+ 右键任意标签页可置顶到左侧常驻分栏，下次打开自动恢复"
+    step_tabs_hint: 置顶标签过多时，点击左侧图钉图标可呼出快捷列表
+    step_tabs_title: 多标签页与置顶分栏
+    step_viewer_body: "+ 单击卡片即打开此详情浮窗，顶栏左侧图钉可切换窗口置顶\n+ ←/→ 或滚轮切图，↓ 下载当前图，↑/Esc 或鼠标中键快速关闭"
+    step_viewer_hint: 浮窗内小键盘 Num1/2/3 可直跳首个角色、画师、作品标签
+    step_viewer_title: 详情 Viewer 预览与快捷键
+  pawchive:
+    gate_blocked: 请先完成本地作者库下载，再启动 Pawchive 使用指引
+    step_controls_body: "+ 在作品页可切换时间排序、调整缩略图缩放档位\n+ 点勾选框按钮可全选当前可见，或按日期范围自动翻页勾选"
+    step_controls_hint: 排序、缩放与范围选择均为共享工具栏，实时作用于当前作者页
+    step_controls_title: 排序、缩放与按日期选图
+    step_download_body: "+ 选中作品后点右侧按钮提交 aria2 批量下载，角标显示待下数量\n+ 左侧文件夹按钮直达本地保存目录"
+    step_download_hint: 随时可在「设置 → Pawchive」调整保存路径、Cookie 与重播本指引
+    step_download_title: 批量下载与本地目录
+    step_filter_body: "+ 配置 YAML 标题或文件名正则（支持排除或 keep 仅保留）\n+ 生效后图标角标显示启用规则数，并实时过滤作品页"
+    step_filter_hint: 弹窗内可展开规则示例；点 OK 校验保存并立即生效
+    step_filter_title: 全局过滤规则
+    step_search_body: "+ 输入作者名或 ID，即可秒级全文检索本地作者库\n+ 点右侧心形按钮，可切换为仅显示已收藏的作者"
+    step_search_hint: 右键作者行可将常用作者加入收藏，或在浏览器中打开原站主页
+    step_search_title: 检索与收藏作者
+    step_services_body: "+ 点击顶部平台胶囊（Fanbox、Patreon、Fantia 等）按平台筛选\n+ 可与关键词搜索和收藏筛选叠加生效"
+    step_services_title: 按创作平台筛选
+    step_table_body: "+ 双击任意作者行，即可展开该作者的作品网格页\n+ 单击卡片预览大图，已下载文件会自动标记去重"
+    step_table_hint: 同时打开多位作者时，顶部会自动展开标签栏方便随时切换
+    step_table_title: 双击打开作品网格
+    step_toggle_body: "+ 浏览作品期间随时点此切回作者列表继续找人\n+ 再次点击立即回到刚才的作品网格页"
+    step_toggle_title: 作者表与作品页快切
 website:
   release_page:
     inaccessible: <a href="%s">发布页</a>访问失效，<br>参考<a href="https://cgs.101114105.xyz/faq/extra">📒域名相关</a>处理[%s]
