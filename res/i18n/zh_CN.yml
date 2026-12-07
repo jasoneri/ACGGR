@@ -385,7 +385,7 @@ pawchive:
     added: 已添加收藏
     removed: 已取消收藏
   filter:
-    help_markdown: "### 📏 过滤规则示例\n\n> 建议先在其他编辑器写好并核对缩进，再复制进上方输入框\n\n```yaml\nTitleRe:\n  _normal: \"PSD|支援者\"\n  加瀬大輝: \"様】\"\nkeep: false\nfile: \"(mp4|zip)$\"\n```\n\n1. `TitleRe`：使用正则过滤 post 标题；特殊的 `_normal` 是兜底的通用过滤规则，其余键为对应作者名的专属规则。\n2. `file`：使用正则对 post 内的附件文件名进行过滤。\n\n#### `keep` 逻辑讲解（未设默认 `false`，下文 post 指代一个作品）\n\n> `true`：**保留**匹配 `_normal` **或**作者正则的 post，并仅**保留** post 中 `file` 正则匹配的文件\n> `false`：**排除**匹配 `_normal` 后**再排除**作者正则的 post，并**排除** post 中 `file` 正则匹配的文件\n\n> [!Warning] 过滤规则偏向高阶操作，最简单的方式仍是不设过滤、直接手动筛选。\n\n注：当前 acggr 仅保留声明式 YAML 过滤规则，已移除旧版 CGS 的 `RuleFEnum` / `expander.py` Python 脚本扩展。"
+    help_markdown: "### 📏 过滤规则示例\n\n> 建议先在外部编辑器核对好 YAML 缩进，再复制粘贴进上方输入框\n\n```yaml\nTitleRe:\n  _normal: \"PSD|支援者\"\n  加瀬大輝: \"様】\"\nkeep: false\nfile: \"(mp4|zip)$\"\n```\n\n1. `TitleRe`：按正则匹配作品标题；`_normal` 为全局兜底规则，其余键对应指定作者名。\n2. `file`：按正则匹配作品内的附件文件名。\n\n#### `keep` 逻辑（未设默认 `false`）\n\n> `true`：**仅保留**命中 `_normal` 或作者正则的作品，且只保留命中 `file` 正则的附件\n> `false`：**排除**命中 `_normal` 与作者正则的作品，同时排除命中 `file` 正则的附件\n\n> [!Warning] 过滤规则属于高阶用法，日常最省心的方式是不设过滤、直接手动勾选。"
     hide_example: 收起过滤规则示例
     rules_hint: 基于示例，格式严格遵循yml，过滤方式为正则匹配
     title: 过滤规则

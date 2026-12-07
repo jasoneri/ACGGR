@@ -280,6 +280,11 @@ class FilterRulesDialog(MessageBoxBase):
         width = max(520, min(680, int(parent.width() * 0.62)))
         self.widget.setFixedWidth(width)
 
+        self.viewLayout.setContentsMargins(20, 16, 20, 12)
+        self.viewLayout.setSpacing(8)
+        self.buttonGroup.setFixedHeight(58)
+        self.buttonLayout.setContentsMargins(20, 12, 20, 12)
+
         header_row = QHBoxLayout()
         header_row.setContentsMargins(0, 0, 0, 0)
         header_row.setSpacing(8)
@@ -290,15 +295,15 @@ class FilterRulesDialog(MessageBoxBase):
         header_row.addWidget(self.closeBtn, 0, Qt.AlignTop)
 
         self.textEdit = TextEdit(self)
-        self.textEdit.setMinimumHeight(140)
-        self.textEdit.setMaximumHeight(200)
+        self.textEdit.setMinimumHeight(108)
+        self.textEdit.setMaximumHeight(136)
         self.textEdit.setPlaceholderText(qtTrId("pawchive.filter.rules_hint"))
         self.textEdit.setPlainText(pawchive_cfg.filterText.value)
 
         self.helpBrowser = FilterHelpBrowser(self)
         self.helpBrowser.set_markdown_content(qtTrId("pawchive.filter.help_markdown"))
-        max_help_h = min(340, max(200, parent.height() - 380))
-        self.helpBrowser.fit_height(width - 48, max_height=max_help_h)
+        max_help_h = min(400, max(220, parent.height() - 280))
+        self.helpBrowser.fit_height(width - 40, max_height=max_help_h)
         self.helpBrowser.hide()
 
         self.viewLayout.addLayout(header_row)

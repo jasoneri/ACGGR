@@ -26,8 +26,8 @@ _INLINE_TOKEN_RE = re.compile(r"(`[^`]+`|\*\*[^*]+\*\*)")
 _YAML_KV_RE = re.compile(r"^(\s*)([^:#\n]+?)(:)(\s*)(.*)$")
 
 _MONO_FAMILY = "'Cascadia Mono', 'Consolas', 'Courier New', monospace"
-_MIN_HELP_HEIGHT = 200
-_MAX_HELP_HEIGHT = 330
+_MIN_HELP_HEIGHT = 180
+_MAX_HELP_HEIGHT = 400
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,13 +132,13 @@ def _render_code_block(lines: list[str], lang: str, colors: FilterHelpColors) ->
     body = "\n".join(rendered)
     return (
         '<table width="100%" cellspacing="0" cellpadding="0"'
-        ' style="margin-top:6px; margin-bottom:10px; border-collapse:collapse;">'
+        ' style="margin-top:4px; margin-bottom:7px; border-collapse:collapse;">'
         "<tr>"
         f'<td style="background-color:{colors.code_bg};'
         f" border:1px solid {colors.code_border};"
-        ' padding:9px 12px;">'
+        ' padding:7px 10px;">'
         f'<pre style="margin:0; font-family:{_MONO_FAMILY}; font-size:12px;'
-        f' line-height:1.45; color:{colors.text};">{body}</pre>'
+        f' line-height:1.38; color:{colors.text};">{body}</pre>'
         "</td>"
         "</tr></table>"
     )
@@ -165,11 +165,11 @@ def _render_blockquote(lines: list[str], colors: FilterHelpColors) -> str:
     rendered_lines = "<br/>".join(_render_inline(line.rstrip(), colors) for line in cleaned)
     return (
         '<table width="100%" cellspacing="0" cellpadding="0"'
-        ' style="margin-top:6px; margin-bottom:10px; border-collapse:collapse;">'
+        ' style="margin-top:4px; margin-bottom:7px; border-collapse:collapse;">'
         "<tr>"
         f'<td width="3" style="background-color:{bar_color};"></td>'
         f'<td style="background-color:{bg_color}; color:{text_color};'
-        ' padding:7px 10px; line-height:1.5;">'
+        ' padding:6px 10px; line-height:1.42;">'
         f"{rendered_lines}"
         "</td>"
         "</tr></table>"
@@ -212,11 +212,11 @@ def render_filter_help_html(
         heading_match = _HEADING_RE.match(stripped)
         if heading_match:
             level = len(heading_match.group(1))
-            size_px = 14 if level <= 3 else 13
-            top_px = 2 if not blocks else 10
+            size_px = 13.5 if level <= 3 else 12.5
+            top_px = 0 if not blocks else 8
             heading_html = _render_inline(heading_match.group(2).strip(), colors)
             blocks.append(
-                f'<p style="margin-top:{top_px}px; margin-bottom:6px;'
+                f'<p style="margin-top:{top_px}px; margin-bottom:4px;'
                 f" font-size:{size_px}px; font-weight:600;"
                 f' color:{colors.text};">{heading_html}</p>'
             )
@@ -241,12 +241,12 @@ def render_filter_help_html(
                 if not item_match:
                     break
                 items.append(
-                    '<li style="margin-top:2px; margin-bottom:4px; line-height:1.5;">'
+                    '<li style="margin-top:1px; margin-bottom:3px; line-height:1.42;">'
                     f"{_render_inline(item_match.group(1).strip(), colors)}</li>"
                 )
                 index += 1
             blocks.append(
-                '<ol style="margin-top:4px; margin-bottom:8px; margin-left:0px;'
+                '<ol style="margin-top:3px; margin-bottom:6px; margin-left:0px;'
                 ' -qt-list-indent:1;">' + "".join(items) + "</ol>"
             )
             continue
@@ -305,7 +305,7 @@ class FilterHelpBrowser(TextBrowser):
         self.setReadOnly(True)
         self.setOpenExternalLinks(False)
         self.setOpenLinks(False)
-        self.document().setDocumentMargin(10)
+        self.document().setDocumentMargin(8)
         weak_self = weakref.ref(self)
 
         def _on_theme(_theme) -> None:
