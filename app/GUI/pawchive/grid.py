@@ -952,7 +952,7 @@ class PawchiveGridWidget(QFrame):
                 was_expanded[post_id] = box.is_expanded()
                 for key, card in box.cards.items():
                     if getattr(card, "has_preview_pixmap", lambda: False)():
-                        reusable_pixmaps[key] = card.preview_pixmap()
+                        reusable_pixmaps[key] = card.raw_preview_pixmap()
             self.group_boxes.pop(post_id, None)
             self.outer_layout.removeWidget(box)
             for key in list(box.cards):

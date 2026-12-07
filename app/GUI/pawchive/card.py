@@ -647,8 +647,8 @@ class PawchiveCardWidget(QFrame):
         self._sync_selection_state(self.checkbox.isChecked())
 
     # ---- 预览像素 ----
-    def preview_pixmap(self) -> QPixmap:
-        """Return a copy of the loaded preview pixmap (empty if unloaded)."""
+    def raw_preview_pixmap(self) -> QPixmap:
+        """Return a copy of the card's decoded preview pixmap for grid reuse."""
         return QPixmap(self._preview_pixmap)
 
     def has_preview_pixmap(self) -> bool:
