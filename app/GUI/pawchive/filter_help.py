@@ -341,11 +341,12 @@ class FilterHelpBrowser(TextBrowser):
         )
         self.setHtml(rendered)
 
-    def fit_height(self, content_width: int) -> int:
+    def fit_height(self, content_width: int, *, max_height: int = _MAX_HELP_HEIGHT) -> int:
         """Clamp browser height to the document height within comfortable bounds."""
         doc = self.document()
         doc.setTextWidth(max(240, int(content_width) - 24))
         needed = int(doc.size().height()) + 18
-        height = max(_MIN_HELP_HEIGHT, min(needed, _MAX_HELP_HEIGHT))
+        cap = max(_MIN_HELP_HEIGHT, int(max_height))
+        height = max(_MIN_HELP_HEIGHT, min(needed, cap))
         self.setFixedHeight(height)
         return height

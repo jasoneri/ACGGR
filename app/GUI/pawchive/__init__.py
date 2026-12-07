@@ -3,7 +3,6 @@ import pathlib as p
 import typing as t
 from datetime import datetime
 
-from PySide6 import QtWidgets
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -29,12 +28,11 @@ from qfluentwidgets import (
     CaptionLabel,
     ComboBox,
     FluentIcon as FIF,
-    FlyoutAnimationType,
-    FlyoutViewBase,
     HyperlinkButton,
     IndeterminateProgressBar,
     InfoBar,
     InfoBarPosition,
+    MessageBoxBase,
     PillPushButton,
     PrimaryPushButton,
     PrimaryToolButton,
@@ -64,7 +62,7 @@ from core.website.pawchive import *
 from ui.core.theme import theme_mgr
 from ui.qfluent import MonkeyPatch as FluentMonkeyPatch
 from core.core import sanitize_for_path
-from ui.qfluent.components import BusyRingHost, CountBadge, CustomFlyout, CustomInfoBar
+from ui.qfluent.components import BusyRingHost, CountBadge, CustomInfoBar
 from ui.qfluent.components.accent_tabs import AccentTabBar, TAB_STRIP_QSS_PATH, current_tab_theme_name
 from ui.core.theme.qss_template import read_templated_qss_tokens
 from ui.async_task import AsyncTaskManager, TaskConfig
@@ -266,61 +264,69 @@ class PawchiveGateLayer(QFrame):
         self._blur_source.setGeometry(0, 0, self.width(), self.height())
 
 
-class FilterView(FlyoutViewBase):
-    """Filter rules flyout editor with an in-app Markdown rules guide."""
+class FilterRulesDialog(MessageBoxBase):
+    """Modal Fluent filter-rule editor with an in-app Markdown rules guide.
 
-    closed = Signal()
-    size_changed = Signal()
+    Uses ``MessageBoxBase`` instead of ``Flyout`` (``Qt.Popup``) so switching
+    apps, opening Ditto/clipboard managers, or using right-click copy/paste
+    menus never auto-dismisses the editor or drops unsaved YAML rules.
+    """
 
-    def __init__(self, parent=None):
-        super(FilterView, self).__init__(parent)
-        self.interface = parent
-        parent_width = parent.width() if parent is not None else 960
-        self.width = max(460, min(640, int(parent_width * 0.52)))
-        self.setupUi()
+    def __init__(self, parent, *, on_saved: t.Callable[[], None] | None = None):
+        super().__init__(parent)
+        self._on_saved = on_saved
+        self.setClosableOnMaskClicked(False)
 
-    def setupUi(self):
-        self.layout = QVBoxLayout(self)
-        self.layout.setContentsMargins(16, 14, 16, 14)
-        self.layout.setSpacing(10)
+        width = max(520, min(680, int(parent.width() * 0.62)))
+        self.widget.setFixedWidth(width)
 
         header_row = QHBoxLayout()
-        title_label = StrongBodyLabel(qtTrId("pawchive.filter.title"), self)
+        header_row.setContentsMargins(0, 0, 0, 0)
+        header_row.setSpacing(8)
+        self.titleLabel = SubtitleLabel(qtTrId("pawchive.filter.title"), self)
         self.closeBtn = TransparentToolButton(FIF.CLOSE, self)
-        self.closeBtn.clicked.connect(self.closed)
-        header_row.addWidget(title_label)
-        header_row.addStretch(1)
-        header_row.addWidget(self.closeBtn)
+        self.closeBtn.clicked.connect(self.reject)
+        header_row.addWidget(self.titleLabel, 1)
+        header_row.addWidget(self.closeBtn, 0, Qt.AlignTop)
 
         self.textEdit = TextEdit(self)
         self.textEdit.setMinimumHeight(140)
+        self.textEdit.setMaximumHeight(200)
         self.textEdit.setPlaceholderText(qtTrId("pawchive.filter.rules_hint"))
         self.textEdit.setPlainText(pawchive_cfg.filterText.value)
 
-        second_row = QHBoxLayout()
+        self.helpBrowser = FilterHelpBrowser(self)
+        self.helpBrowser.set_markdown_content(qtTrId("pawchive.filter.help_markdown"))
+        max_help_h = min(340, max(200, parent.height() - 380))
+        self.helpBrowser.fit_height(width - 48, max_height=max_help_h)
+        self.helpBrowser.hide()
+
+        self.viewLayout.addLayout(header_row)
+        self.viewLayout.addWidget(self.textEdit)
+        self.viewLayout.addWidget(self.helpBrowser)
+
+        self.yesButton.setIcon(FIF.SAVE)
+        self.yesButton.setText("OK")
+        self.yesButton.setAutoDefault(False)
+        self.yesButton.setDefault(False)
+        self.cancelButton.setAutoDefault(False)
+        self.cancelButton.setDefault(False)
+        self.cancelButton.hide()
+
         self.helpBtn = TransparentPushButton(
             FIF.HELP,
             qtTrId("pawchive.filter.view_example"),
-            self,
+            self.buttonGroup,
         )
+        self.helpBtn.setAutoDefault(False)
+        self.helpBtn.setDefault(False)
         self.helpBtn.clicked.connect(self.toggle_help)
-        self.svBtn = PrimaryPushButton(FIF.SAVE, "OK", self)
-        self.svBtn.clicked.connect(self.save)
-        second_row.addWidget(self.helpBtn)
-        second_row.addStretch(1)
-        second_row.addWidget(self.svBtn)
+        self.buttonLayout.insertWidget(0, self.helpBtn, 0, Qt.AlignVCenter)
+        primary_index = self.buttonLayout.indexOf(self.yesButton)
+        self.buttonLayout.setStretch(primary_index, 0)
+        self.buttonLayout.insertStretch(primary_index, 1)
 
-        self.helpBrowser = FilterHelpBrowser(self)
-        self.helpBrowser.set_markdown_content(qtTrId("pawchive.filter.help_markdown"))
-        self.helpBrowser.fit_height(self.width - 32)
-        self.helpBrowser.hide()
-
-        self.layout.addLayout(header_row)
-        self.layout.addWidget(self.textEdit)
-        self.layout.addLayout(second_row)
-        self.layout.addWidget(self.helpBrowser)
-        self.setFixedWidth(self.width)
-        self.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Preferred)
+        self.textEdit.setFocus()
 
     def toggle_help(self):
         """Toggle the embedded Markdown filter-rule guide panel."""
@@ -331,15 +337,15 @@ class FilterView(FlyoutViewBase):
             if expanded
             else qtTrId("pawchive.filter.view_example")
         )
-        self.adjustSize()
-        self.size_changed.emit()
+        self.widget.adjustSize()
 
-    def save(self):
+    def validate(self) -> bool:
+        """Persist edited filter rules before closing the dialog."""
         pawchive_cfg.filterText.value = self.textEdit.toPlainText()
         pawchive_cfg.save()
-        if hasattr(self.interface, "_update_filter_badge"):
-            self.interface._update_filter_badge()
-        self.closed.emit()
+        if self._on_saved is not None:
+            self._on_saved()
+        return True
 
 
 class _TableQueryTask(QRunnable):
@@ -2644,21 +2650,20 @@ class PawchiveInterface(QFrame):
         )
 
     def show_extra_filter(self):
-        view = FilterView(self)
-        flyout = CustomFlyout.make(
-            view=view,
-            target=self.extraFilterBtn,
-            parent=self.window() or self,
-            aniType=FlyoutAnimationType.DROP_DOWN,
+        if getattr(self, "_filter_dialog", None) is not None:
+            return
+        self.extraFilterBtn.setEnabled(False)
+        dialog = FilterRulesDialog(
+            self.window() or self,
+            on_saved=self._update_filter_badge,
         )
-
-        def _resize_flyout():
-            try:
-                flyout.adjustSize()
-            except RuntimeError:
-                pass
-
-        view.size_changed.connect(_resize_flyout)
+        self._filter_dialog = dialog
+        try:
+            dialog.exec()
+        finally:
+            self._filter_dialog = None
+            self.extraFilterBtn.setEnabled(True)
+            dialog.deleteLater()
 
     def show_pawchive_table(self):
         self._switch_to_l1()

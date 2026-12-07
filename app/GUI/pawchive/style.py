@@ -368,7 +368,7 @@ def build_viewer_stylesheet() -> str:
 
 
 def build_filter_help_stylesheet(theme: object = None) -> str:
-    """Read-only Markdown help browser surface stylesheet for FilterView."""
+    """Read-only Markdown help browser surface stylesheet for FilterRulesDialog."""
     return _render_qss_section("filter_help", theme=theme)
 
 
