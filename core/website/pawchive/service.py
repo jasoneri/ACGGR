@@ -33,6 +33,7 @@ from core.website.pawchive import (
 if TYPE_CHECKING:  # 类型注解专用：运行期不 import，保住模块级 C1 禁 import 清单
     from core.script.aria2.rpc import Aria2RpcClient
     from core.sql import SqlRecorder
+    from core.website.pawchive.filter_rules import PawchiveFilterRules
 
 
 #: 已下载记录表名。与 danbooru 同库不同表；外部（06 判据 / 测试）一律引用本常量，
@@ -375,6 +376,16 @@ class PawchiveService:
     @property
     def config(self) -> PawchiveServiceConfig:
         return self._config
+
+    def filter_rules(self) -> "PawchiveFilterRules":
+        """Parse ``config.filter_text`` into rules, returning empty on invalid syntax."""
+        from core.website.pawchive.filter_rules import (
+            PawchiveFilterRules,
+            parse_filter_rules,
+        )
+
+        result = parse_filter_rules(self._config.filter_text)
+        return result.rules if result.rules is not None else PawchiveFilterRules.empty()
 
     # -- 传输层 -------------------------------------------------------------
 

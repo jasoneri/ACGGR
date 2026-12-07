@@ -16,6 +16,11 @@ from core.website.pawchive.api import (  # 单一来源：端点常量只在 api
     img_domain,
     post,
 )
+from core.website.pawchive.filter_rules import (
+    PawchiveFilterParseResult,
+    PawchiveFilterRules,
+    parse_filter_rules,
+)
 
 
 DEFAULT_PAWCHIVE_SAVE_PATH = str(Env.default_acggr_path.joinpath("pawchive"))
