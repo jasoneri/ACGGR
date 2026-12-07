@@ -1879,7 +1879,7 @@ class PawchiveInterface(QFrame):
         tab.grid.hide_error()
         tab.clear_error()
         # 刷新时机 1（06 §2.4.1）：每页一次批量查已下载，喂 grid.apply_downloaded。
-        self._backfill_downloaded(tab, tab._loaded_groups)
+        self._backfill_downloaded(tab, groups)
         # 时间范围选择还在补页：新到的帖子先选中，再判断要不要继续翻。
         if getattr(tab, "_date_range", None):
             self._select_loaded_range(tab)
