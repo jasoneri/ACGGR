@@ -387,6 +387,7 @@ pawchive:
   filter:
     help_markdown: "### 📏 Filter Rule Examples\n\n> Tip: Verify YAML indentation in an external editor first, then paste it above.\n\n```yaml\nTitleRe:\n  _normal: \"PSD|支援者\"\n  加瀬大輝: \"様】\"\nkeep: false\nfile: \"(mp4|zip)$\"\n```\n\n1. `TitleRe`: Matches post titles by regex. `_normal` is the global fallback; other keys target specific creator names.\n2. `file`: Matches attachment filenames inside each post by regex.\n\n#### `keep` Logic (default: `false`)\n\n> `true`: **Keep only** posts matching `_normal` or the creator regex, and only attachments matching `file`.\n> `false`: **Exclude** posts matching `_normal` or the creator regex, and exclude attachments matching `file`.\n\n> [!Warning] Filter rules are an advanced feature. Leaving them empty and picking items manually is usually simplest."
     hide_example: Hide filter rule examples
+    invalid_rule: 'Invalid filter rule: {error}'
     rules_hint: Follow the example; strict YAML format, regex matching
     title: Filter rules
     view_example: View filter rule examples

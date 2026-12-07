@@ -264,6 +264,16 @@ class PawchiveGateLayer(QFrame):
         self._blur_source.setGeometry(0, 0, self.width(), self.height())
 
 
+def _parse_pawchive_filter_rules(raw_text: str):
+    """Parse YAML filter rules via core parser, returning ``(rules, error)``."""
+    try:
+        from core.website.pawchive.filter_rules import parse_filter_rules
+    except ImportError:
+        return None, None
+    result = parse_filter_rules(raw_text)
+    return getattr(result, "rules", None), getattr(result, "error", None)
+
+
 class FilterRulesDialog(MessageBoxBase):
     """Modal Fluent filter-rule editor with an in-app Markdown rules guide.
 
@@ -300,6 +310,11 @@ class FilterRulesDialog(MessageBoxBase):
         self.textEdit.setPlaceholderText(qtTrId("pawchive.filter.rules_hint"))
         self.textEdit.setPlainText(pawchive_cfg.filterText.value)
 
+        self.errorLabel = CaptionLabel("", self)
+        self.errorLabel.setWordWrap(True)
+        self.errorLabel.setTextColor("#C42B1C", "#FF6B6B")
+        self.errorLabel.hide()
+
         self.helpBrowser = FilterHelpBrowser(self)
         self.helpBrowser.set_markdown_content(qtTrId("pawchive.filter.help_markdown"))
         max_help_h = min(400, max(220, parent.height() - 280))
@@ -308,6 +323,7 @@ class FilterRulesDialog(MessageBoxBase):
 
         self.viewLayout.addLayout(header_row)
         self.viewLayout.addWidget(self.textEdit)
+        self.viewLayout.addWidget(self.errorLabel)
         self.viewLayout.addWidget(self.helpBrowser)
 
         self.yesButton.setIcon(FIF.SAVE)
@@ -345,8 +361,21 @@ class FilterRulesDialog(MessageBoxBase):
         self.widget.adjustSize()
 
     def validate(self) -> bool:
-        """Persist edited filter rules before closing the dialog."""
-        pawchive_cfg.filterText.value = self.textEdit.toPlainText()
+        """Validate and persist edited filter rules before closing the dialog."""
+        raw_text = self.textEdit.toPlainText()
+        _, error = _parse_pawchive_filter_rules(raw_text)
+        if error:
+            template = qtTrId("pawchive.filter.invalid_rule")
+            if template == "pawchive.filter.invalid_rule":
+                template = "Invalid filter rule: {error}"
+            self.errorLabel.setText(template.format(error=error))
+            self.errorLabel.show()
+            self.widget.adjustSize()
+            return False
+        self.errorLabel.clear()
+        self.errorLabel.hide()
+        self.widget.adjustSize()
+        pawchive_cfg.filterText.value = raw_text
         pawchive_cfg.save()
         if self._on_saved is not None:
             self._on_saved()
@@ -1375,6 +1404,10 @@ class PawchiveInterface(QFrame):
         )
         if not getattr(tab, "_host_hooked", False):
             tab._host_hooked = True
+            rules, error = _parse_pawchive_filter_rules(
+                str(pawchive_cfg.filterText.value or "")
+            )
+            tab.set_filter_rules(None if error else rules)
             tab.request_next_page.connect(lambda t=tab: self._load_author_page(t, next_page=True))
             tab.request_page.connect(lambda page, t=tab: self._load_author_page(t, page=page))
             tab.retry_requested.connect(lambda t=tab: self._load_author_page(t))
@@ -1428,7 +1461,7 @@ class PawchiveInterface(QFrame):
         # 替换式翻页：先清空旧页，目标页由回包 append_page 重新填充。
         # offset 已在上方基于 page 算好，grid.reset() 清 state 不影响本次请求。
         if replace:
-            tab.grid.reset()
+            tab.reset()
         # 进入加载态：必须先清空错误/空态并亮出"加载中"。
         # 现场事故：请求还在飞时页面什么都不显示，顶栏只写「共 0 帖」，用户读成
         # "这个作者没有作品"（截图里就是「该作者没有可浏览的作品」），而实际上
@@ -1831,6 +1864,10 @@ class PawchiveInterface(QFrame):
             tab.sync_page_nav()
             return
         groups = self._build_post_groups(posts)
+        rules, error = _parse_pawchive_filter_rules(
+            str(pawchive_cfg.filterText.value or "")
+        )
+        tab.set_filter_rules(None if error else rules)
         tab.append_page(
             groups,
             has_more=bool(getattr(page_obj, "has_more", False)),
@@ -1842,7 +1879,7 @@ class PawchiveInterface(QFrame):
         tab.grid.hide_error()
         tab.clear_error()
         # 刷新时机 1（06 §2.4.1）：每页一次批量查已下载，喂 grid.apply_downloaded。
-        self._backfill_downloaded(tab, groups)
+        self._backfill_downloaded(tab, tab._loaded_groups)
         # 时间范围选择还在补页：新到的帖子先选中，再判断要不要继续翻。
         if getattr(tab, "_date_range", None):
             self._select_loaded_range(tab)
@@ -2313,13 +2350,35 @@ class PawchiveInterface(QFrame):
         if not hasattr(self, "filter_badge"):
             return
         raw = str(pawchive_cfg.filterText.value or "").strip()
-        rules = [ln for ln in raw.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-        if rules:
-            self.filter_badge.set_count(len(rules))
+        rules, error = _parse_pawchive_filter_rules(raw)
+        if rules is not None and error is None:
+            count = int(getattr(rules, "active_rule_count", 0) or 0)
+        elif error:
+            count = 0
+        else:
+            count = len(
+                [ln for ln in raw.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+            )
+        if count > 0:
+            self.filter_badge.set_count(count)
             self.filter_badge.show()
             self.filter_badge.badge.raise_()
         else:
             self.filter_badge.hide()
+
+    def _on_filter_rules_saved(self) -> None:
+        """Refresh filter badge and live-re-filter every open works tab."""
+        self._update_filter_badge()
+        rules, error = _parse_pawchive_filter_rules(
+            str(pawchive_cfg.filterText.value or "")
+        )
+        active_rules = None if error else rules
+        bar = getattr(self, "works_bar", None)
+        if bar is None:
+            return
+        tabs = bar.iter_tabs() if hasattr(bar, "iter_tabs") else bar._tabs.values()
+        for tab in list(tabs):
+            tab.apply_filter_rules(active_rules)
 
     def setupUi(self):
         """Build the 3-tier Fluent shell (top bar, tab strip shell, L1/L2 content shell)."""
@@ -2660,7 +2719,7 @@ class PawchiveInterface(QFrame):
         self.extraFilterBtn.setEnabled(False)
         dialog = FilterRulesDialog(
             self.window() or self,
-            on_saved=self._update_filter_badge,
+            on_saved=self._on_filter_rules_saved,
         )
         self._filter_dialog = dialog
         try:
