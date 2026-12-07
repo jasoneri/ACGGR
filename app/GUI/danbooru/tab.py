@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 import typing as t
 
 from PySide6 import QtCore
@@ -5,7 +6,7 @@ from PySide6.QtCore import Qt, qtTrId, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import QCompleter, QFrame, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
-    Action, ComboBox, EditableComboBox, FluentIcon as FIF, FlowLayout, PrimaryToolButton, ToolButton, 
+    Action, ComboBox, EditableComboBox, FluentIcon as FIF, PrimaryToolButton, ToolButton, 
     RoundMenu, ScrollArea, SearchLineEdit, TeachingTipTailPosition, TransparentToggleToolButton, TransparentToolButton
 )
 from qfluentwidgets.components.widgets.line_edit import CompleterMenu
@@ -19,8 +20,17 @@ from core.script.image.danbooru.models import DanbooruAutocompleteCandidate, Dan
 
 from .card import DanbooruCardWidget
 from .core import DanbooruTabSelectionController, DanbooruTabState, delete_flow_item as _delete_flow_item, post_hidden_from_grid
+from .page_separator import DanbooruPageFlowLayout, DanbooruPageSeparator
 from .tag import build_favorite_groups_state
 from .style import DanbooruCardMetrics, DanbooruUiPalette, DEFAULT_CARD_METRICS, build_tab_stylesheet
+
+
+@dataclass(slots=True)
+class _DanbooruPageChunk:
+    page: int
+    posts_count: int
+    cards: list[DanbooruCardWidget]
+    separator: t.Optional[DanbooruPageSeparator] = None
 
 
 class _DanbooruCompleterReturnFilter(QtCore.QObject):
@@ -71,6 +81,7 @@ class DanbooruTabWidget(QFrame):
         self.state = state
         self.card_metrics = DEFAULT_CARD_METRICS
         self.card_widgets: dict[int, DanbooruCardWidget] = {}
+        self._page_chunks: list[_DanbooruPageChunk] = []
         self._extra_tip = None
         # Completer shows display labels; selection must insert origin search keys.
         self._completer_origin_by_label: dict[str, str] = {}
@@ -240,7 +251,7 @@ class DanbooruTabWidget(QFrame):
         self.scroll_area.setToolTip(qtTrId("common.select.box_hint"))
         self.scroll_content = QWidget()
         self.scroll_content.setObjectName("DanbooruGridContent")
-        self.flow_layout = FlowLayout(self.scroll_content, isTight=True)
+        self.flow_layout = DanbooruPageFlowLayout(self.scroll_content, isTight=True)
         self.flow_layout.setContentsMargins(2, 2, 2, 2)
         self.flow_layout.setSpacing(4)
         self.scroll_area.setWidget(self.scroll_content)
@@ -357,6 +368,10 @@ class DanbooruTabWidget(QFrame):
                         triggered=lambda _=False, current=candidate: on_selected(current),))
         menu.exec(self.search_edit.mapToGlobal(self.search_edit.rect().bottomLeft()))
 
+    @property
+    def page_separators(self) -> list[DanbooruPageSeparator]:
+        return [chunk.separator for chunk in self._page_chunks if chunk.separator is not None]
+
     def apply_theme(self):
         palette = DanbooruUiPalette.current()
         self.setStyleSheet(build_tab_stylesheet(palette))
@@ -366,6 +381,8 @@ class DanbooruTabWidget(QFrame):
         )
         for card in self.card_widgets.values():
             card.apply_theme()
+        for separator in self.page_separators:
+            separator.apply_theme()
 
     def refresh_from_state(self):
         self.search_edit.setText(self.state.query)
@@ -430,6 +447,7 @@ class DanbooruTabWidget(QFrame):
         svBtn.clicked.connect(_apply)
 
     def _on_scroll_changed(self, value: int):
+        self._trigger_visible_separator_animations()
         bar = self.scroll_area.verticalScrollBar()
         if bar.maximum() - value < 200 and not self.state.loading and self.state.has_more_results:
             self.request_next_page.emit()
@@ -580,31 +598,83 @@ class DanbooruTabWidget(QFrame):
         self.sort_box.setDisabled(loading)
         self.extraSearchBtn.setDisabled(loading)
 
+    def _remove_page_separator(self, separator: t.Optional[DanbooruPageSeparator]):
+        if separator is None:
+            return
+        separator.cleanup()
+        self.flow_layout.removeWidget(separator)
+        separator.hide()
+        separator.deleteLater()
+
+    def _sync_separator_visibility(self):
+        last_visible_page: t.Optional[int] = None
+        for chunk in self._page_chunks:
+            has_visible_cards = any(not card.isHidden() for card in chunk.cards)
+            separator = chunk.separator
+            if separator is not None:
+                if has_visible_cards and last_visible_page is not None:
+                    separator.set_pages(last_visible_page, chunk.page)
+                    separator.setVisible(True)
+                else:
+                    separator.setVisible(False)
+            if has_visible_cards:
+                last_visible_page = chunk.page
+
+    def _trigger_visible_separator_animations(self):
+        if not self.isVisible():
+            return
+        viewport = self.scroll_area.viewport()
+        viewport_rect = viewport.rect()
+        if viewport_rect.width() <= 0 or viewport_rect.height() <= 0:
+            return
+        trigger_rect = viewport_rect.adjusted(0, -16, 0, 28)
+        for separator in self.page_separators:
+            if separator.has_played_entrance or separator.isHidden():
+                continue
+            sep_rect = QtCore.QRect(separator.mapTo(viewport, QtCore.QPoint(0, 0)), separator.size())
+            if sep_rect.width() > 0 and sep_rect.height() > 0 and trigger_rect.intersects(sep_rect):
+                separator.play_entrance()
+
     def clear_images_before_current_page(self):
         if not self.state.has_pages_before_current():
             return
         current_page = self.state.page_cursor
-        trim_count = self.state.trim_count_before_current_page()
-        if trim_count > len(self.state.result_list) or trim_count > self.flow_layout.count():
+        dropped_chunks: list[_DanbooruPageChunk] = []
+        kept_chunks: list[_DanbooruPageChunk] = []
+        for chunk in self._page_chunks:
+            if chunk.page < current_page:
+                dropped_chunks.append(chunk)
+            else:
+                kept_chunks.append(chunk)
+        if not dropped_chunks:
+            return
+        removed_posts = sum(chunk.posts_count for chunk in dropped_chunks)
+        if removed_posts > len(self.state.result_list):
             raise RuntimeError(
-                f"Danbooru grid trim out of range: page={current_page}, start={self.state.buffer_start_page}, trim={trim_count}, "
-                f"results={len(self.state.result_list)}, layout={self.flow_layout.count()}"
+                f"Danbooru grid trim out of range: page={current_page}, start={self.state.buffer_start_page}, "
+                f"trim={removed_posts}, results={len(self.state.result_list)}"
             )
         scroll_bar = self.scroll_area.verticalScrollBar()
         scroll_bar.setValue(scroll_bar.minimum())
         self.selection_controller.clear()
-        del self.state.result_list[:trim_count]
-        for _ in range(trim_count):
-            item = self.flow_layout.takeAt(0)
-            widget = item if isinstance(item, QWidget) else item.widget() if item is not None else None
-            if isinstance(widget, DanbooruCardWidget):
-                widget.set_pagination_bar(False)
-                self.card_widgets.pop(widget.post.post_id, None)
-            _delete_flow_item(item)
+        del self.state.result_list[:removed_posts]
+        for chunk in dropped_chunks:
+            self._remove_page_separator(chunk.separator)
+            for card in chunk.cards:
+                self.card_widgets.pop(card.post.post_id, None)
+                self.flow_layout.removeWidget(card)
+                card.hide()
+                card.deleteLater()
+        if kept_chunks and kept_chunks[0].separator is not None:
+            self._remove_page_separator(kept_chunks[0].separator)
+            kept_chunks[0].separator = None
+        self._page_chunks = kept_chunks
         self.state.retain_current_page_as_buffer_start()
+        self._sync_separator_visibility()
         self._refresh_grid_layout()
         scroll_bar.setValue(scroll_bar.minimum())
-        self.interface.schedule_deferred_gc()
+        if self.interface is not None and hasattr(self.interface, "schedule_deferred_gc"):
+            self.interface.schedule_deferred_gc()
 
     def show_grid_context_menu(self, global_pos: QtCore.QPoint):
         menu = RoundMenu(parent=self.scroll_area)
@@ -627,16 +697,34 @@ class DanbooruTabWidget(QFrame):
         self.state.reset_results(query=query, keep_count=keep_count)
         if query is not None:
             self.search_edit.setText(self.state.query)
+        for separator in self.page_separators:
+            separator.cleanup()
+        self._page_chunks.clear()
         while self.flow_layout.count():
             _delete_flow_item(self.flow_layout.takeAt(0))
-        for card in self.card_widgets.values():
-            card.set_pagination_bar(False)
         self.card_widgets.clear()
         self._refresh_grid_layout()
 
-    def append_results(self, posts: list[DanbooruPost], downloaded_md5s: set[str]) -> list[DanbooruCardWidget]:
+    def append_results(
+        self,
+        posts: list[DanbooruPost],
+        downloaded_md5s: set[str],
+        *,
+        page: t.Optional[int] = None,
+    ) -> list[DanbooruCardWidget]:
+        if not posts:
+            return []
+        resolved_page = int(page) if page is not None else int(self.state.page_cursor)
+        separator: t.Optional[DanbooruPageSeparator] = None
+        if self._page_chunks:
+            upper_page = self._page_chunks[-1].page
+            lower_page = resolved_page if resolved_page > upper_page else upper_page + 1
+            separator = DanbooruPageSeparator(upper_page, lower_page, parent=self.scroll_content)
+            self.selection_controller.bind_separator(separator)
+            self.flow_layout.addWidget(separator)
         appended_cards: list[DanbooruCardWidget] = []
-        for idx, post in enumerate(posts):
+        chunk_cards: list[DanbooruCardWidget] = []
+        for post in posts:
             hidden = post_hidden_from_grid(post)
             card = DanbooruCardWidget(
                 post,
@@ -644,18 +732,27 @@ class DanbooruTabWidget(QFrame):
                 parent=self.scroll_content,
                 metrics=self.card_metrics,
             )
-            # Hidden cards stay in the layout (result_list ↔ flow_layout stays 1:1)
-            # but FlowLayout(isTight=True) collapses them, so they take no grid space.
+            # Hidden cards stay in the layout (chunk.cards matches result_list)
+            # while FlowLayout(isTight=True) collapses them out of grid space.
             card.setVisible(not hidden)
             card.open_detail_requested.connect(self.detail_opened.emit)
             self.selection_controller.bind_card(card)
             self.flow_layout.addWidget(card)
             self.card_widgets[post.post_id] = card
-            card.set_pagination_bar(idx == 0)
+            chunk_cards.append(card)
             if not hidden:
                 appended_cards.append(card)
+        self._page_chunks.append(
+            _DanbooruPageChunk(
+                page=resolved_page,
+                posts_count=len(posts),
+                cards=chunk_cards,
+                separator=separator,
+            )
+        )
         self.state.result_list.extend(posts)
         self.selection_controller.sync_selection_count()
+        self._sync_separator_visibility()
         self._refresh_grid_layout()
         return appended_cards
 
@@ -666,6 +763,7 @@ class DanbooruTabWidget(QFrame):
             if hidden and card.post.post_id in self.state.selected_post_ids:
                 self.selection_controller.set_card_selected(card, False)
             card.setVisible(not hidden)
+        self._sync_separator_visibility()
         self.zoom_mgr.request_preview_refresh(refresh_visible_first=True, delay_ms=0)
         self._refresh_grid_layout()
 
@@ -690,13 +788,14 @@ class DanbooruTabWidget(QFrame):
 
     def _refresh_grid_layout(self):
         viewport_size = self.scroll_area.viewport().size()
-        content_width = max(1, viewport_size.width(), self.scroll_content.width())
+        content_width = viewport_size.width() if viewport_size.width() > 0 else max(1, self.scroll_content.width())
         target_height = max(1, self.flow_layout.heightForWidth(content_width))
         self.scroll_content.resize(content_width, max(viewport_size.height(), target_height))
         self.flow_layout.invalidate()
         self.flow_layout.setGeometry(QtCore.QRect(0, 0, content_width, target_height))
         self.scroll_content.updateGeometry()
         self.scroll_area.viewport().update()
+        self._trigger_visible_separator_animations()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

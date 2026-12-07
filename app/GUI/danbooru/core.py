@@ -225,6 +225,9 @@ class DanbooruTabSelectionController(QtCore.QObject):
         self._install_drag_select_source(card.preview_frame)
         self._install_drag_select_source(card.preview_button)
 
+    def bind_separator(self, separator: QWidget):
+        self._install_drag_select_source(separator)
+
     def set_card_selected(self, card: "DanbooruCardWidget", selected: bool):
         self._apply_card_selection(card, selected)
 
@@ -405,7 +408,7 @@ class DanbooruSearchController:
         self._preview_loader: t.Optional["DanbooruPreviewLoader"] = None
         self._preview_loader_bound = False
         #: 离屏 tab 已到达但尚未渲染的搜索结果；用户切入该 tab 时由 ``flush_pending_render`` 落地。
-        self._pending_render: dict[str, tuple[_DanbooruSearchDispatch, list[DanbooruPost]]] = {}
+        self._pending_render: dict[str, list[tuple[_DanbooruSearchDispatch, list[DanbooruPost]]]] = {}
 
     def bind_preview_loader(self, loader: "DanbooruPreviewLoader"):
         """Wire the shared preview loader into this controller's slots.
@@ -553,26 +556,28 @@ class DanbooruSearchController:
         if posts:
             pending = self._pending_render.get(dispatch.tab_id)
             if pending is None or dispatch.replace:
-                self._pending_render[dispatch.tab_id] = (dispatch, list(posts))
+                self._pending_render[dispatch.tab_id] = [(dispatch, list(posts))]
             else:
-                # 追加页：沿用首批的 replace 语义，但令牌换成最新请求的。
-                first_dispatch, first_posts = pending
-                merged = dataclasses.replace(dispatch, replace=first_dispatch.replace)
-                self._pending_render[dispatch.tab_id] = (merged, first_posts + list(posts))
+                pending.append((dispatch, list(posts)))
         self.interface.tab_mgr.on_bg_pin_io_finished(dispatch.tab_id)
 
     def flush_pending_render(self, tab_id: str) -> bool:
         """用户切入 tab：把离屏期间缓存的结果立即渲染成卡片（零网络等待）。"""
         pending = self._pending_render.pop(tab_id, None)
-        if pending is None:
+        if not pending:
             return False
-        dispatch, posts = pending
         state = self.interface.tab_states.get(tab_id)
-        if state is None or tab_id not in self.interface.tabs or dispatch.token != state.request_token:
+        if state is None or tab_id not in self.interface.tabs:
             return False
-        self._append_search_success(dispatch, posts)
-        if dispatch.replace:
-            self._schedule_count_fetch(dispatch)
+        latest_dispatch = pending[-1][0]
+        if latest_dispatch.token != state.request_token:
+            return False
+        first_dispatch = pending[0][0]
+        for batch_dispatch, batch_posts in pending:
+            aligned = dataclasses.replace(batch_dispatch, token=state.request_token)
+            self._append_search_success(aligned, batch_posts)
+        if first_dispatch.replace:
+            self._schedule_count_fetch(first_dispatch)
         return True
 
     def discard_pending_render(self, tab_id: str) -> None:
@@ -584,7 +589,7 @@ class DanbooruSearchController:
         if tab is None or state is None or dispatch.token != state.request_token:
             return
         downloaded_md5s = self.interface.sql_recorder.batch_check_dupe([post.md5 for post in posts if post.md5])
-        appended_cards = tab.append_results(posts, downloaded_md5s)
+        appended_cards = tab.append_results(posts, downloaded_md5s, page=dispatch.page)
         tab.set_loading(False)
         danbooru_cfg.add_history(state.query)
         self.interface._refresh_completer(tab)

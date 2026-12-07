@@ -1,5 +1,5 @@
 from PySide6 import QtCore, QtGui
-from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QFrame, QGraphicsDropShadowEffect, QPushButton, QSizePolicy, QStyle, QStyleOptionButton, QStylePainter, QToolButton, QVBoxLayout, QWidget
 
@@ -29,8 +29,6 @@ _VIDEO_BADGE_MARGIN = 8
 _VIDEO_PLAY_TRIANGLE_SIZE = 5
 #: 动图原文件扩展名（danbooru 支持集内的 gif/webp；apng 兜底）。
 _ANIMATED_FILE_EXTS = frozenset({"gif", "webp", "apng"})
-_PAGE_BAR_WIDTH = 4
-_PAGE_BAR_MARGIN = 3
 
 
 class _DanbooruCardSelectorButton(QToolButton):
@@ -162,46 +160,6 @@ class _DanbooruCardPreviewButton(QPushButton):
         painter.restore()
 
 
-class _PageBarAnchor(QObject):
-    """Tracks card widget position and repositions page bar via mapTo."""
-    def __init__(self, card: "DanbooruCardWidget", bar: QFrame, container: QWidget):
-        super().__init__(bar)
-        self._card = card
-        self._bar = bar
-        self._container = container
-        card.installEventFilter(self)
-        parent = card.parentWidget()
-        if parent:
-            parent.installEventFilter(self)
-
-    def eventFilter(self, obj, e):
-        if obj is self._card and e.type() in (QEvent.Hide, QEvent.Show):
-            self._reposition()
-            return False
-        if e.type() in (QEvent.Resize, QEvent.Move):
-            self._reposition()
-        return False
-
-    def _reposition(self):
-        # The page bar belongs to the *page's first card*, which may be filtered
-        # out by the hide-unpreviewable switch; don't leave the marker floating
-        # at a stale position when that happens.
-        self._bar.setVisible(self._card.isVisible())
-        if not self._card.isVisible():
-            return
-        top_left = self._card.mapTo(self._container, QtCore.QPoint(0, 0))
-        bar_x = top_left.x() - _PAGE_BAR_MARGIN - _PAGE_BAR_WIDTH
-        bar_y = top_left.y()
-        self._bar.move(bar_x, bar_y)
-        self._bar.setFixedHeight(self._card.height())
-
-    def detach(self):
-        self._card.removeEventFilter(self)
-        parent = self._card.parentWidget()
-        if parent:
-            parent.removeEventFilter(self)
-
-
 class DanbooruCardWidget(QFrame):
     open_detail_requested = Signal(object)
     selection_changed = Signal(object, bool)
@@ -221,8 +179,6 @@ class DanbooruCardWidget(QFrame):
         self._preview_pixmap = QPixmap()
         self._preview_size = self._derive_preview_size()
         self.preview_height = self._preview_size.height()
-        self._page_bar: QFrame | None = None
-        self._page_bar_anchor: _PageBarAnchor | None = None
         self.setObjectName(f"DanbooruCard_{post.post_id}")
         self._setup_ui()
         self.apply_theme()
@@ -631,30 +587,3 @@ class DanbooruCardWidget(QFrame):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._position_overlay_widgets()
-        if self._page_bar_anchor:
-            self._page_bar_anchor._reposition()
-
-    def set_pagination_bar(self, is_first: bool):
-        if is_first:
-            if self._page_bar is not None:
-                return
-            container = self.parentWidget()
-            if container is None:
-                return
-            palette = DanbooruUiPalette.current()
-            bar = QFrame(container)
-            bar.setFixedWidth(_PAGE_BAR_WIDTH)
-            bar.setStyleSheet(
-                f"QFrame {{ background: {palette.page_border_color}; border: none; border-radius: 2px; }}"
-            )
-            bar.show()
-            self._page_bar = bar
-            self._page_bar_anchor = _PageBarAnchor(self, bar, container)
-            self._page_bar_anchor._reposition()
-        else:
-            if self._page_bar_anchor:
-                self._page_bar_anchor.detach()
-                self._page_bar_anchor = None
-            if self._page_bar:
-                self._page_bar.deleteLater()
-                self._page_bar = None

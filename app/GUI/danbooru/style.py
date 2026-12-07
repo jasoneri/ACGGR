@@ -120,7 +120,6 @@ class DanbooruUiPalette:
     pivot_selected: str
     pivot_button_hover: str
     pivot_button_pressed: str
-    page_border_color: str
 
     @classmethod
     def current(cls) -> "DanbooruUiPalette":
@@ -154,7 +153,6 @@ class DanbooruUiPalette:
             pivot_selected=tokens["PIVOT_SELECTED"],
             pivot_button_hover=tokens["PIVOT_BUTTON_HOVER"],
             pivot_button_pressed=tokens["PIVOT_BUTTON_PRESSED"],
-            page_border_color=tokens["CARD_PAGE_BORDER_COLOR"],
         )
         _palette_cache[theme_name] = cached
         return cached
