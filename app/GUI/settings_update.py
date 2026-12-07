@@ -21,7 +21,6 @@ from PySide6.QtCore import Qt, qtTrId
 from PySide6.QtWidgets import QHBoxLayout
 from qfluentwidgets import (
     FluentIcon as FIF,
-    MessageBoxBase,
     PrimaryPushSettingCard,
     PushButton,
     SubtitleLabel,
@@ -30,6 +29,7 @@ from qfluentwidgets import (
 )
 
 from ui.qfluent.components.icons import AcggrIcon
+from ui.qfluent.components.in_window_dialog import InWindowModalLayer
 from ui.qfluent.components.setting_cards import WidgetSettingCard
 
 if TYPE_CHECKING:
@@ -179,27 +179,26 @@ class UpdateAvailableCard(PrimaryPushSettingCard):
         # reference lets PySide6 drop the Python wrapper while C++ still shows
         # the box.
         self._dialog = dialog
-        try:
-            dialog.exec()
-        finally:
-            self._dialog = None
+
+        def _on_closed(_code: int = 0, dlg=dialog) -> None:
+            if self._dialog is dlg:
+                self._dialog = None
             self.button.setEnabled(True)
-            # No WA_DeleteOnClose: with exec() that attribute frees the dialog
-            # while this frame still touches it. deleteLater() runs after the
-            # event loop resumes, once nothing here can reach the object.
-            dialog.deleteLater()
+            dlg.deleteLater()
+
+        dialog.finished.connect(_on_closed)
+        dialog.open()
 
 
-class UpdateDetailsDialog(MessageBoxBase):
-    """Modal release-notes box for one ``UpdateInfo``.
+class UpdateDetailsDialog(InWindowModalLayer):
+    """In-window release-notes scrim box for one ``UpdateInfo``.
 
-    ``MessageBoxBase`` rather than ``QMessageBox``: the notes need a scrollable
-    read-only area rendered as Markdown, and the third action ("skip this
-    version") has no place in a stock message box.
+    ``InWindowModalLayer`` rather than ``QMessageBox``: the notes need a
+    scrollable read-only area rendered as Markdown, and the third action ("skip
+    this version") has no place in a stock message box.
 
-    ``parent`` is positional and required (unlike ``MessageBoxBase``): the mask
-    is sized from the host window (``parent.width()`` in ``MaskDialogBase``), so
-    ``None`` would fail deep inside qfw instead of failing here.
+    ``parent`` is positional and required: the scrim is sized from the host
+    window (``parent.width()``), so ``None`` fails immediately here.
     """
 
     #: Preferred dialog body width; the notes box gets it minus the 24px view
@@ -312,7 +311,7 @@ class UpdateDetailsDialog(MessageBoxBase):
     def validate(self) -> bool:
         """Hand the install off, then let the box accept.
 
-        Hooked into ``validate`` (called by ``MessageBoxBase`` before
+        Hooked into ``validate`` (called by ``InWindowModalLayer`` before
         ``accept``) instead of ``yesButton.clicked``: the qfw click handler is
         private, and validate runs inside it -- the launch happens before the
         dialog closes, without re-wiring the accept path.

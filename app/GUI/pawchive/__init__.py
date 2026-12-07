@@ -32,7 +32,6 @@ from qfluentwidgets import (
     IndeterminateProgressBar,
     InfoBar,
     InfoBarPosition,
-    MessageBoxBase,
     PillPushButton,
     PrimaryPushButton,
     PrimaryToolButton,
@@ -63,6 +62,7 @@ from ui.core.theme import theme_mgr
 from ui.qfluent import MonkeyPatch as FluentMonkeyPatch
 from core.core import sanitize_for_path
 from ui.qfluent.components import BusyRingHost, CountBadge, CustomInfoBar
+from ui.qfluent.components.in_window_dialog import InWindowModalLayer
 from ui.qfluent.components.accent_tabs import AccentTabBar, TAB_STRIP_QSS_PATH, current_tab_theme_name
 from ui.core.theme.qss_template import read_templated_qss_tokens
 from ui.async_task import AsyncTaskManager, TaskConfig
@@ -274,12 +274,13 @@ def _parse_pawchive_filter_rules(raw_text: str):
     return getattr(result, "rules", None), getattr(result, "error", None)
 
 
-class FilterRulesDialog(MessageBoxBase):
-    """Modal Fluent filter-rule editor with an in-app Markdown rules guide.
+class FilterRulesDialog(InWindowModalLayer):
+    """In-window Fluent filter-rule editor with an embedded Markdown rules guide.
 
-    Uses ``MessageBoxBase`` instead of ``Flyout`` (``Qt.Popup``) so switching
-    apps, opening Ditto/clipboard managers, or using right-click copy/paste
-    menus never auto-dismisses the editor or drops unsaved YAML rules.
+    Uses ``InWindowModalLayer`` (pure ``QWidget`` scrim, no ``QDialog.exec()``
+    or ``Qt.Popup``) so switching apps, opening Ditto/clipboard managers, or
+    using right-click copy/paste menus never auto-dismisses unsaved YAML rules
+    and native sibling HWNDs can never deadlock input.
     """
 
     def __init__(self, parent, *, on_saved: t.Callable[[], None] | None = None):
@@ -347,6 +348,7 @@ class FilterRulesDialog(MessageBoxBase):
         self.buttonLayout.setStretch(primary_index, 0)
         self.buttonLayout.insertStretch(primary_index, 1)
 
+        self.set_initial_focus_target(self.textEdit)
         self.textEdit.setFocus()
 
     def toggle_help(self):
@@ -1280,7 +1282,7 @@ class PawchiveInterface(QFrame):
         )
         from ui.qfluent.components.tour import CoachmarkTourOverlay
 
-        if self._gate.isVisible() or not self._gate_ready:
+        if self._gate.isVisible() or not self._gate_ready or getattr(self, "_filter_dialog", None) is not None:
             if replay:
                 InfoBar.warning(
                     title="",
@@ -2813,12 +2815,15 @@ class PawchiveInterface(QFrame):
             on_saved=self._on_filter_rules_saved,
         )
         self._filter_dialog = dialog
-        try:
-            dialog.exec()
-        finally:
-            self._filter_dialog = None
+
+        def _on_closed(_code: int = 0, dlg=dialog) -> None:
+            if getattr(self, "_filter_dialog", None) is dlg:
+                self._filter_dialog = None
             self.extraFilterBtn.setEnabled(True)
-            dialog.deleteLater()
+            dlg.deleteLater()
+
+        dialog.finished.connect(_on_closed)
+        dialog.open()
 
     def show_pawchive_table(self):
         self._switch_to_l1()

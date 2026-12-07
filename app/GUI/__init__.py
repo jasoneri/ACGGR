@@ -2714,10 +2714,11 @@ class AcggrMainWindow(ScriptWindowBase):
         return False
 
     def toggle_shortcut_cheatsheet(self, *, from_single_key: bool = False) -> bool:
-        """Open or close the read-only keyboard shortcut cheatsheet modal."""
+        """Open or close the read-only keyboard shortcut cheatsheet overlay."""
         from PySide6.QtWidgets import QDialog
         from shiboken6 import isValid
 
+        from ui.qfluent.components.in_window_dialog import InWindowModalLayer
         from ui.qfluent.components.shortcut_cheatsheet import (
             ShortcutCheatsheetDialog,
             is_editable_focus_widget,
@@ -2727,7 +2728,6 @@ class AcggrMainWindow(ScriptWindowBase):
         if existing is not None:
             if isValid(existing):
                 if existing.isVisible() and not getattr(existing, "_closing", False):
-                    self._shortcut_cheatsheet = None
                     existing.accept()
                     return False
                 if getattr(existing, "_closing", False):
@@ -2741,29 +2741,33 @@ class AcggrMainWindow(ScriptWindowBase):
         active_modal = QApplication.activeModalWidget()
         if active_modal is not None and active_modal is not existing:
             return False
-        if any(
-            d is not existing and isValid(d) and d.isVisible() and d.isModal()
-            for d in self.findChildren(QDialog, options=Qt.FindChildOption.FindDirectChildrenOnly)
-        ):
+        direct_layers = (
+            *self.findChildren(InWindowModalLayer, options=Qt.FindChildOption.FindDirectChildrenOnly),
+            *(
+                d
+                for d in self.findChildren(QDialog, options=Qt.FindChildOption.FindDirectChildrenOnly)
+                if isValid(d) and d.isModal()
+            ),
+        )
+        if any(d is not existing and isValid(d) and d.isVisible() for d in direct_layers):
             return False
         if not self.isVisible():
             return False
-        prev_focus = QApplication.focusWidget()
         dialog = ShortcutCheatsheetDialog(self)
         self._shortcut_cheatsheet = dialog
         shortcuts = tuple(getattr(self, "_cheatsheet_shortcuts", ()))
         for sc in shortcuts:
             if isValid(sc):
                 sc.setEnabled(False)
-        try:
-            dialog.exec()
-        finally:
+
+        def _on_closed(_code: int = 0, dlg=dialog) -> None:
             for sc in shortcuts:
                 if isValid(sc):
                     sc.setEnabled(True)
-            self._forget_shortcut_cheatsheet(dialog)
-            if prev_focus is not None and isValid(prev_focus) and prev_focus.isVisible():
-                prev_focus.setFocus(Qt.FocusReason.OtherFocusReason)
+            self._forget_shortcut_cheatsheet(dlg)
+
+        dialog.finished.connect(_on_closed)
+        dialog.open()
         return True
 
     def _forget_shortcut_cheatsheet(self, dialog) -> None:
