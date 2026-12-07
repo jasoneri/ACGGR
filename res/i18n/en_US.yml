@@ -385,9 +385,11 @@ pawchive:
     added: Added to favorites
     removed: Removed from favorites
   filter:
+    help_markdown: "### 📏 Filter Rule Examples\n\n> Tip: Edit and verify YAML indentation in an external editor first, then paste it into the box above.\n\n```yaml\nTitleRe:\n  _normal: \"PSD|支援者\"\n  加瀬大輝: \"様】\"\nkeep: false\nfile: \"(mp4|zip)$\"\n```\n\n1. `TitleRe`: Filters post titles with regular expressions. `_normal` is the global fallback rule; other keys target specific creator names.\n2. `file`: Filters attachment filenames inside each post with a regular expression.\n\n#### `keep` Logic (defaults to `false`; \"post\" refers to a single work)\n\n> `true`: **Keep** posts matching `_normal` **or** the creator regex, and **keep** only files matching the `file` regex.\n> `false`: **Exclude** posts matching `_normal`, then **exclude** posts matching the creator regex, and **exclude** files matching the `file` regex.\n\n> [!Warning] Filter rules are an advanced feature. The simplest workflow is leaving rules empty and selecting items manually.\n\nNote: acggr supports declarative YAML rules only; legacy CGS `RuleFEnum` / `expander.py` Python extensions are not included."
+    hide_example: Hide filter rule examples
     rules_hint: Follow the example; strict YAML format, regex matching
     title: Filter rules
-    view_example: View 📏 filter rule example
+    view_example: View filter rule examples
   grid:
     clear_selection: Clear selection
     collapse_post: Collapse

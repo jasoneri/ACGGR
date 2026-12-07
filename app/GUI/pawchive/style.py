@@ -367,6 +367,11 @@ def build_viewer_stylesheet() -> str:
     return build_viewer_chrome_stylesheet()
 
 
+def build_filter_help_stylesheet(theme: object = None) -> str:
+    """Read-only Markdown help browser surface stylesheet for FilterView."""
+    return _render_qss_section("filter_help", theme=theme)
+
+
 __all__ = [
     "CARD_BORDER_RADIUS",
     "CARD_PREVIEW_BASE_HEIGHT",
@@ -382,6 +387,7 @@ __all__ = [
     "PawchiveUiPalette",
     "build_bottom_bar_stylesheet",
     "build_card_stylesheet",
+    "build_filter_help_stylesheet",
     "build_grid_stylesheet",
     "build_page_nav_stylesheet",
     "build_pawchive_bottom_bar_stylesheet",

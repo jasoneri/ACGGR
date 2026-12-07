@@ -49,13 +49,13 @@ from qfluentwidgets import (
     TextEdit,
     ToggleToolButton,
     ToolButton,
+    TransparentPushButton,
     TransparentToggleToolButton,
     TransparentToolButton,
     getFont,
     isDarkTheme,
 )
 
-from core.variables import ACGG_DOC
 from deploy import curr_os
 from core import temp_p
 from core.config.qc import pawchive_cfg
@@ -78,6 +78,7 @@ from app.GUI.pawchive.env_probe import (
     probe_redis,
 )
 from app.GUI.pawchive.tabs import PawchivePageNav, PawchiveTabsBar, _tr_or
+from app.GUI.pawchive.filter_help import FilterHelpBrowser
 from app.GUI.pawchive import style as pawchive_style
 from core.website.pawchive import DEFAULT_PAWCHIVE_SAVE_PATH, authors_db_path
 from core.website.pawchive.db import (
@@ -266,14 +267,16 @@ class PawchiveGateLayer(QFrame):
 
 
 class FilterView(FlyoutViewBase):
-    """Filter rules flyout editor."""
+    """Filter rules flyout editor with an in-app Markdown rules guide."""
 
     closed = Signal()
+    size_changed = Signal()
 
     def __init__(self, parent=None):
         super(FilterView, self).__init__(parent)
         self.interface = parent
-        self.width = max(360, int(parent.width() * 0.52))
+        parent_width = parent.width() if parent is not None else 960
+        self.width = max(460, min(640, int(parent_width * 0.52)))
         self.setupUi()
 
     def setupUi(self):
@@ -295,23 +298,41 @@ class FilterView(FlyoutViewBase):
         self.textEdit.setPlainText(pawchive_cfg.filterText.value)
 
         second_row = QHBoxLayout()
-        self.linkBtn = HyperlinkButton(
-            FIF.LINK,
-            f"{ACGG_DOC}/script/pawchive.html#%F0%9F%9A%80-%E5%BF%AB%E9%80%9F%E5%BC%80%E5%A7%8B",
+        self.helpBtn = TransparentPushButton(
+            FIF.HELP,
             qtTrId("pawchive.filter.view_example"),
             self,
         )
+        self.helpBtn.clicked.connect(self.toggle_help)
         self.svBtn = PrimaryPushButton(FIF.SAVE, "OK", self)
         self.svBtn.clicked.connect(self.save)
-        second_row.addWidget(self.linkBtn)
+        second_row.addWidget(self.helpBtn)
         second_row.addStretch(1)
         second_row.addWidget(self.svBtn)
+
+        self.helpBrowser = FilterHelpBrowser(self)
+        self.helpBrowser.set_markdown_content(qtTrId("pawchive.filter.help_markdown"))
+        self.helpBrowser.fit_height(self.width - 32)
+        self.helpBrowser.hide()
 
         self.layout.addLayout(header_row)
         self.layout.addWidget(self.textEdit)
         self.layout.addLayout(second_row)
+        self.layout.addWidget(self.helpBrowser)
         self.setFixedWidth(self.width)
         self.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Preferred)
+
+    def toggle_help(self):
+        """Toggle the embedded Markdown filter-rule guide panel."""
+        expanded = self.helpBrowser.isHidden()
+        self.helpBrowser.setVisible(expanded)
+        self.helpBtn.setText(
+            qtTrId("pawchive.filter.hide_example")
+            if expanded
+            else qtTrId("pawchive.filter.view_example")
+        )
+        self.adjustSize()
+        self.size_changed.emit()
 
     def save(self):
         pawchive_cfg.filterText.value = self.textEdit.toPlainText()
@@ -2623,12 +2644,21 @@ class PawchiveInterface(QFrame):
         )
 
     def show_extra_filter(self):
-        CustomFlyout.make(
-            view=FilterView(self),
+        view = FilterView(self)
+        flyout = CustomFlyout.make(
+            view=view,
             target=self.extraFilterBtn,
             parent=self.window() or self,
             aniType=FlyoutAnimationType.DROP_DOWN,
         )
+
+        def _resize_flyout():
+            try:
+                flyout.adjustSize()
+            except RuntimeError:
+                pass
+
+        view.size_changed.connect(_resize_flyout)
 
     def show_pawchive_table(self):
         self._switch_to_l1()
