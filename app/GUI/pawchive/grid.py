@@ -872,6 +872,8 @@ class PawchiveGridWidget(QFrame):
                 continue
             box = self._build_group_box(group)
             self.outer_layout.insertWidget(self.outer_layout.count() - 1, box)
+            if self.scroll_content.isVisible() and box.isHidden():
+                box.show()
             self.group_boxes[group.post_id] = box
             self._post_groups.append(group)
             self._selectable_keys.update(
@@ -883,7 +885,11 @@ class PawchiveGridWidget(QFrame):
                 self._key_published[item.key] = str(getattr(item, "published", "") or "")
             self.state.image_count += group.count
             inserted += 1
-            new_keys.extend(item.key for item in group.items)
+            new_keys.extend(
+                key
+                for key, card in box.cards.items()
+                if not getattr(card, "has_preview_pixmap", lambda: False)()
+            )
         # 现盘 `post_count += len(groups)` 把零附件帖也算进去 → 改 `+= inserted`。
         self.state.post_count += inserted
         self._sync_group_checks()
@@ -893,6 +899,132 @@ class PawchiveGridWidget(QFrame):
             # 触发点 ①：首屏可见（构造期视口高度未定，showEvent 会再补一次）。
             self.preview_loader.request(new_keys, visible=self.visible_card_keys())
         return inserted
+
+    @staticmethod
+    def _group_signature(group: PawchivePostGroup) -> tuple:
+        """Structural identity of a group box for in-place reuse checks."""
+        return (
+            str(group.post_id),
+            str(group.title or ""),
+            str(group.published or ""),
+            int(group.collapsed_limit),
+            tuple(item.key for item in group.items),
+        )
+
+    def sync_groups(
+        self,
+        groups: t.Sequence[PawchivePostGroup],
+        *,
+        has_more: bool,
+        offset: int,
+    ) -> int:
+        """Reconcile rendered groups in place while preserving previews and caches."""
+        target_groups: list[PawchivePostGroup] = []
+        seen_ids: set[str] = set()
+        for group in groups:
+            if group.is_empty or group.post_id in seen_ids:
+                continue
+            seen_ids.add(group.post_id)
+            target_groups.append(group)
+
+        if [self._group_signature(g) for g in target_groups] == [
+            self._group_signature(g) for g in self._post_groups
+        ]:
+            self.hide_error()
+            if target_groups:
+                self.hide_empty()
+            self.state.has_loaded_once = True
+            self.state.has_more_results = bool(has_more)
+            self.state.offset = int(offset)
+            return len(target_groups)
+
+        target_by_id = {g.post_id: g for g in target_groups}
+        reusable_pixmaps: dict[CardKey, QPixmap] = {}
+        was_expanded: dict[str, bool] = {}
+
+        for post_id, box in list(self.group_boxes.items()):
+            target = target_by_id.get(post_id)
+            if target is not None and self._group_signature(box.group) == self._group_signature(
+                target
+            ):
+                continue
+            if target is not None:
+                was_expanded[post_id] = box.is_expanded()
+                for key, card in box.cards.items():
+                    if getattr(card, "has_preview_pixmap", lambda: False)():
+                        reusable_pixmaps[key] = card.preview_pixmap()
+            self.group_boxes.pop(post_id, None)
+            self.outer_layout.removeWidget(box)
+            for key in list(box.cards):
+                self.card_widgets.pop(key, None)
+                self._urls.pop(key, None)
+                self.preview_loader.forget(key)
+            box.hide()
+            box.setParent(None)
+            box.deleteLater()
+
+        ordered_boxes: list[PawchivePostGroupBox] = []
+        for group in target_groups:
+            box = self.group_boxes.get(group.post_id)
+            if box is None:
+                box = self._build_group_box(
+                    group,
+                    fallback_pixmaps=reusable_pixmaps,
+                    expanded=was_expanded.get(group.post_id, False),
+                )
+                self.group_boxes[group.post_id] = box
+            ordered_boxes.append(box)
+
+        show_children = self.scroll_content.isVisible()
+        for idx, box in enumerate(ordered_boxes):
+            current_idx = self.outer_layout.indexOf(box)
+            if current_idx != idx:
+                if current_idx >= 0:
+                    self.outer_layout.removeWidget(box)
+                self.outer_layout.insertWidget(idx, box)
+            if show_children and box.isHidden():
+                box.show()
+
+        self._post_groups = list(target_groups)
+        self._selectable_keys = {
+            item.key
+            for group in target_groups
+            for item in group.items
+            if item.is_downloadable
+        }
+        self._key_published = {
+            item.key: str(getattr(item, "published", "") or "")
+            for group in target_groups
+            for item in group.items
+        }
+        self.hide_error()
+        if target_groups:
+            self.hide_empty()
+        self.state.has_loaded_once = True
+        self.state.has_more_results = bool(has_more)
+        self.state.offset = int(offset)
+        self.state.post_count = len(target_groups)
+        self.state.image_count = sum(group.count for group in target_groups)
+
+        surviving_selected = set(self.state.selected_card_keys) & (
+            self._selectable_keys - self._downloaded_keys
+        )
+        self.selection_controller.set_selected_keys(surviving_selected)
+        self._sync_group_checks()
+        self._sync_loading_overlay()
+        self._refresh_grid_layout()
+
+        prune = getattr(self.preview_loader, "prune_queue", None)
+        if callable(prune):
+            prune(self.card_widgets.keys())
+        missing_keys = [
+            key
+            for key, card in self.card_widgets.items()
+            if not getattr(card, "has_preview_pixmap", lambda: False)()
+        ]
+        if missing_keys:
+            self.preview_loader.request(missing_keys, visible=self.visible_card_keys())
+        return len(target_groups)
 
     def reset(self):
         for card in self.card_widgets.values():
@@ -921,7 +1053,13 @@ class PawchiveGridWidget(QFrame):
         """兼容入口：清空已加载分组并重置网格状态。"""
         self.reset()
 
-    def _build_group_box(self, group: PawchivePostGroup) -> PawchivePostGroupBox:
+    def _build_group_box(
+        self,
+        group: PawchivePostGroup,
+        *,
+        fallback_pixmaps: t.Optional[dict[CardKey, QPixmap]] = None,
+        expanded: bool = False,
+    ) -> PawchivePostGroupBox:
         box = PawchivePostGroupBox(
             group,
             card_factory=self._make_card,
@@ -930,8 +1068,10 @@ class PawchiveGridWidget(QFrame):
             flow_layout_factory=self._flow_layout_factory,
             parent=self.scroll_content,
         )
+        if expanded and box._hidden_preview_count() > 0:
+            box.set_expanded(True)
         for key, card in box.cards.items():
-            self._register_card(key, card)
+            self._register_card(key, card, fallback_pixmaps=fallback_pixmaps)
         box.expand_toggled.connect(self._on_group_expanded)
         box.select_requested.connect(self._on_group_select_requested)
         box.download_requested.connect(self.download_requested.emit)
@@ -975,7 +1115,36 @@ class PawchiveGridWidget(QFrame):
                 card.set_already_downloaded(True)
             return card
 
-    def _register_card(self, key: CardKey, card):
+    def _hydrate_card_preview(
+        self,
+        key: CardKey,
+        card,
+        *,
+        fallback_pixmaps: t.Optional[dict[CardKey, QPixmap]] = None,
+    ) -> bool:
+        """Apply an already-cached preview pixmap synchronously if available."""
+        if getattr(card, "has_preview_pixmap", lambda: False)():
+            return True
+        pixmap = fallback_pixmaps.get(key) if fallback_pixmaps else None
+        if pixmap is None or pixmap.isNull():
+            resolver = getattr(self.preview_loader, "cached_or_decoded_pixmap", None)
+            if callable(resolver):
+                pixmap = resolver(key)
+            else:
+                cached_fn = getattr(self.preview_loader, "cached_pixmap", None)
+                pixmap = cached_fn(key) if callable(cached_fn) else None
+        if pixmap is not None and not pixmap.isNull():
+            card.set_preview_pixmap(pixmap)
+            return True
+        return False
+
+    def _register_card(
+        self,
+        key: CardKey,
+        card,
+        *,
+        fallback_pixmaps: t.Optional[dict[CardKey, QPixmap]] = None,
+    ):
         # 防覆盖闸 ②：同帖同 path 重复的脏数据也兜住。
         if key in self.card_widgets:
             return
@@ -997,6 +1166,7 @@ class PawchiveGridWidget(QFrame):
         if completed is not None:
             # 卡报"完成" → 写账本（幂等：apply_downloaded 只记新键）。
             completed.connect(lambda key, _k=key: self.apply_downloaded([_k]))
+        self._hydrate_card_preview(key, card, fallback_pixmaps=fallback_pixmaps)
 
     def _on_group_expanded(self, post_id: str, expanded: bool):
         box = self.group_boxes.get(post_id)
@@ -1007,7 +1177,8 @@ class PawchiveGridWidget(QFrame):
             for key, card in box.cards.items():
                 if key not in self.card_widgets:
                     self._register_card(key, card)
-                    new_keys.append(key)
+                    if not getattr(card, "has_preview_pixmap", lambda: False)():
+                        new_keys.append(key)
         else:
             # 收起：已渲染键退出 card_widgets（D-11 折叠态 = 12），但**键仍留在
             # 选中集与 `_selectable_keys`**（否则勾 201 张一收就只剩 12）。
@@ -1410,6 +1581,7 @@ class PawchiveGridWidget(QFrame):
         content_width = max(1, self.scroll_area.viewport().width() - 4)
         for box in self.group_boxes.values():
             box._refresh_inner_layout(content_width)
+        self.outer_layout.activate()
         self.scroll_content.updateGeometry()
         if self.loading_overlay.isVisible():
             self.loading_overlay.setGeometry(self.scroll_area.viewport().rect())

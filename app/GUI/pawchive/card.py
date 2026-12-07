@@ -647,6 +647,14 @@ class PawchiveCardWidget(QFrame):
         self._sync_selection_state(self.checkbox.isChecked())
 
     # ---- 预览像素 ----
+    def preview_pixmap(self) -> QPixmap:
+        """Return a copy of the loaded preview pixmap (empty if unloaded)."""
+        return QPixmap(self._preview_pixmap)
+
+    def has_preview_pixmap(self) -> bool:
+        """Whether a decoded preview pixmap has already been applied."""
+        return not self._preview_pixmap.isNull()
+
     def set_preview_pixmap(self, pixmap: QPixmap):
         """收到缩略图：先按**真实宽高比**定卡高（瀑布流），再刷新像素。
 

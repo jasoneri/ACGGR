@@ -132,17 +132,25 @@ def probe_image_size(raw: bytes) -> QtCore.QSize:
 class _FetchTask(QRunnable):
     """一次缩略图取字节 + 解码。只在 loader 的线程池里跑，**不碰任何共享状态**。"""
 
-    def __init__(self, loader: "PawchivePreviewLoader", key: CardKey, url: str, edge: int):
+    def __init__(
+        self,
+        loader: "PawchivePreviewLoader",
+        key: CardKey,
+        url: str,
+        edge: int,
+        generation: int = 0,
+    ):
         super().__init__()
         self._loader = loader
         self._key = key
         self._url = url
         self._edge = edge
+        self._generation = int(generation)
         self.setAutoDelete(True)
 
     def run(self):
         loader = self._loader
-        if loader is None:
+        if loader is None or self._generation != loader._generation:
             return
         cache = get_disk_cache()
         cache_key = cache.key(self._url, self._edge)
@@ -157,6 +165,7 @@ class _FetchTask(QRunnable):
                     self._key,
                     str(getattr(exc, "kind", "") or "network"),
                     getattr(exc, "status", None),
+                    self._generation,
                 )
                 return
             data = bytes(raw or b"")
@@ -164,13 +173,25 @@ class _FetchTask(QRunnable):
             if data:
                 record_throughput("pawchive", len(data), elapsed_ms)
                 cache.put(cache_key, data)
+        if self._generation != loader._generation:
+            return
         image = decode_image(data, self._edge) if data else None
         if image is None:
-            self._emit(loader._worker_failed, self._key, "decode", None)
+            self._emit(
+                loader._worker_failed, self._key, "decode", None, self._generation
+            )
             return
         # 动画判定在 worker 里做（只读头部）：主线程拿到 raw 再建 QMovie。
         animated = is_animated_image(data)
-        self._emit(loader._worker_decoded, self._key, image, data, self._edge, animated)
+        self._emit(
+            loader._worker_decoded,
+            self._key,
+            image,
+            data,
+            self._edge,
+            animated,
+            self._generation,
+        )
 
     @staticmethod
     def _emit(signal, *args) -> None:
@@ -193,16 +214,18 @@ class PawchivePreviewLoader(QObject):
     blocked = Signal()  # 403/429：由上层决定 infobar / 暂停派发
 
     #: 内部：worker → 主线程（自动排队）。**不要在 worker 里直接改成员集合**。
-    _worker_decoded = Signal(object, object, object, int, bool)  # (key, QImage, raw, edge, 动图)
-    _worker_failed = Signal(object, str, object)  # (key, kind, status)
+    _worker_decoded = Signal(object, object, object, int, bool, int)  # (key, QImage, raw, edge, 动图, gen)
+    _worker_failed = Signal(object, str, object, int)  # (key, kind, status, gen)
 
     def __init__(self, fetcher: t.Callable[..., bytes], *, parent=None,
                  max_concurrency: int = DEFAULT_MAX_CONCURRENCY):
         super().__init__(parent)
         self._fetcher = fetcher
         self._edge = 208
+        self._max_concurrency = max(1, int(max_concurrency))
+        self._generation = 0
         self._pool = QThreadPool(self)
-        self._pool.setMaxThreadCount(max(1, int(max_concurrency)))
+        self._pool.setMaxThreadCount(self._max_concurrency)
         self._bytes_cache: "OrderedDict[str, bytes]" = OrderedDict()
         self._pixmap_cache: "OrderedDict[tuple, QPixmap]" = OrderedDict()
         self._requested: set[CardKey] = set()
@@ -221,14 +244,29 @@ class PawchivePreviewLoader(QObject):
 
     # ---- 对外 ----
     def request(self, keys, *, visible: t.Container[CardKey] = frozenset()) -> None:
-        """主线程唯一入队口：幂等（``requested``/``inflight`` 去重），可见优先。"""
+        """主线程唯一入队口：幂等去重，并将视口可见键提升到队首。"""
+        visible_set = set(visible or ())
+        promoted = False
+        if visible_set and self._queue:
+            front = [entry for entry in self._queue if entry[0] in visible_set]
+            if front:
+                rest = [entry for entry in self._queue if entry[0] not in visible_set]
+                self._queue = front + rest
+                promoted = True
         ordered = [key for key in keys if self._should_enqueue(key)]
         if not ordered:
+            if promoted:
+                self._schedule_dispatch()
             return
-        visible_set = set(visible or ())
         head = [key for key in ordered if key in visible_set]
         tail = [key for key in ordered if key not in visible_set]
-        for key in head + tail:
+        if head:
+            head_entries = []
+            for key in head:
+                self._requested.add(key)
+                head_entries.append((key, self._urls[key]))
+            self._queue = head_entries + self._queue
+        for key in tail:
             self._requested.add(key)
             self._queue.append((key, self._urls[key]))
         self._schedule_dispatch()
@@ -269,6 +307,35 @@ class PawchivePreviewLoader(QObject):
 
     def cached_pixmap(self, key: CardKey, edge: t.Optional[int] = None) -> t.Optional[QPixmap]:
         return self._pixmap_cache.get((self._path_of(key), int(edge or self._edge)))
+
+    def cached_or_decoded_pixmap(
+        self, key: CardKey, edge: t.Optional[int] = None
+    ) -> t.Optional[QPixmap]:
+        """Return cached pixmap or decode from RAM bytes cache at ``edge``."""
+        target_edge = int(edge or self._edge)
+        path = self._path_of(key)
+        pixmap = self._pixmap_cache.get((path, target_edge))
+        if pixmap is not None and not pixmap.isNull():
+            self._pixmap_cache.move_to_end((path, target_edge))
+            return pixmap
+        raw = self._bytes_cache.get(path)
+        if not raw:
+            return None
+        image = decode_image(raw, target_edge)
+        if image is None or image.isNull():
+            return None
+        decoded = QPixmap.fromImage(image)
+        self._store_pixmap(path, target_edge, decoded)
+        return decoded
+
+    def prune_queue(self, valid_keys: t.Collection[CardKey]) -> None:
+        """Drop queued/requested entries outside ``valid_keys`` while keeping caches."""
+        keep = set(valid_keys)
+        self._queue = [(k, url) for k, url in self._queue if k in keep]
+        self._requested &= keep
+        self._urls = {k: url for k, url in self._urls.items() if k in keep}
+        if not self._queue:
+            self._dispatch_timer.stop()
 
     def forget(self, key: CardKey) -> None:
         """键被移除（收起/换页）：从 requested 里摘掉，避免永久去重挡住再次展开。"""
@@ -312,7 +379,8 @@ class PawchivePreviewLoader(QObject):
         self.request([key])
 
     def reset(self) -> None:
-        """换作者 tab：清缓存 + 清队列（pixmap 与主题无关，但跨作者不复用）。"""
+        """换作者/换页：清缓存 + 清队列 + 推进代次以作废在途任务。"""
+        self._generation += 1
         self._queue.clear()
         self._requested.clear()
         self._inflight.clear()
@@ -322,6 +390,7 @@ class PawchivePreviewLoader(QObject):
         self._bytes_cache.clear()
         self._pixmap_cache.clear()
         self._dispatch_timer.stop()
+        self._pool.clear()
 
     def shutdown(self) -> None:
         # 先断信号再清池：在飞的 _FetchTask 持有 self 引用，若 QThreadPool 已开始
@@ -374,23 +443,40 @@ class PawchivePreviewLoader(QObject):
         if not self._dispatch_allowed():
             # 挂起的 tab：整批停在队列里，等 set_active(True) 再续。
             return
+        slots = max(0, self._max_concurrency - len(self._inflight))
+        budget = min(DISPATCH_BATCH_SIZE, slots)
         sent = 0
-        while self._queue and sent < DISPATCH_BATCH_SIZE:
+        while self._queue and sent < budget:
             key, url = self._queue.pop(0)
             if key in self._inflight or key in self._failed_permanent:
                 continue
+            cached = self.cached_or_decoded_pixmap(key)
+            if cached is not None:
+                self._requested.discard(key)
+                self.ready.emit(key, cached)
+                continue
             self._inflight.add(key)
-            self._pool.start(_FetchTask(self, key, url, self._edge))
+            self._pool.start(
+                _FetchTask(self, key, url, self._edge, self._generation)
+            )
             sent += 1
-        if self._queue:
+        if self._queue and len(self._inflight) < self._max_concurrency:
             self._schedule_dispatch()
 
     def _call_fetcher(self, url: str) -> bytes:
         return self._fetcher(url)
 
     def _on_worker_decoded(
-        self, key: CardKey, image: QImage, raw: bytes, edge: int, animated: bool = False
+        self,
+        key: CardKey,
+        image: QImage,
+        raw: bytes,
+        edge: int,
+        animated: bool = False,
+        generation: t.Optional[int] = None,
     ):
+        if generation is not None and generation != self._generation:
+            return
         self._inflight.discard(key)
         pixmap = QPixmap.fromImage(image)
         self._store_bytes(self._path_of(key), raw)
@@ -400,9 +486,18 @@ class PawchivePreviewLoader(QObject):
         self.ready.emit(key, pixmap)
         if animated and raw:
             self.animated.emit(key, bytes(raw))
-        self._schedule_dispatch()
+        if self._queue and self._dispatch_allowed():
+            self._dispatch_batch()
 
-    def _on_worker_failed(self, key: CardKey, kind: str, status: t.Any):
+    def _on_worker_failed(
+        self,
+        key: CardKey,
+        kind: str,
+        status: t.Any,
+        generation: t.Optional[int] = None,
+    ):
+        if generation is not None and generation != self._generation:
+            return
         self._inflight.discard(key)
         if kind == "http" and status is not None:
             try:
@@ -432,7 +527,8 @@ class PawchivePreviewLoader(QObject):
         self._failed_permanent.add(key)
         self._requested.discard(key)
         self.failed.emit(key, kind)
-        self._schedule_dispatch()
+        if self._queue and self._dispatch_allowed():
+            self._dispatch_batch()
 
     def _store_bytes(self, path: str, data: bytes):
         self._bytes_cache[path] = data

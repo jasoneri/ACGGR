@@ -709,12 +709,11 @@ class PawchiveGridTab(QFrame):
     def _rebuild(self):
         if not self._loaded_groups:
             return
-        groups = self._sorted_groups()
-        downloaded = set(self.grid.downloaded_keys)
-        self.grid.reset()
-        self.grid.append_page(groups, has_more=self._has_more, offset=self._offset)
-        if downloaded:
-            self.grid.apply_downloaded(downloaded)
+        self.grid.sync_groups(
+            self._sorted_groups(),
+            has_more=self._has_more,
+            offset=self._offset,
+        )
         self.sync_counts()
         self.sync_page_nav()
 
@@ -748,21 +747,17 @@ class PawchiveGridTab(QFrame):
             self.grid.hide_empty()
 
     def apply_filter_rules(self, rules) -> None:
-        """Re-filter cached raw groups in memory and rebuild visible cards."""
+        """Re-filter cached raw groups in memory and reconcile visible cards."""
         self._filter_rules = rules
         if not self._raw_groups:
             self._loaded_groups.clear()
             return
         self._loaded_groups = self._apply_rules_to(self._raw_groups)
-        downloaded = set(self.grid.downloaded_keys)
-        self.grid.reset()
-        self.grid.append_page(
+        self.grid.sync_groups(
             self._sorted_groups(),
             has_more=self._has_more,
             offset=self._offset,
         )
-        if downloaded:
-            self.grid.apply_downloaded(downloaded)
         self._sync_empty_filter_state()
         self.sync_counts()
         self.sync_page_nav()
@@ -770,7 +765,8 @@ class PawchiveGridTab(QFrame):
     def append_page(
         self, groups: t.Sequence[PawchivePostGroup], *, has_more: bool, offset: int
     ) -> int:
-        raw = list(groups)
+        existing_ids = {g.post_id for g in self._raw_groups}
+        raw = [g for g in groups if g.post_id not in existing_ids]
         self._raw_groups.extend(raw)
         self._has_more = bool(has_more)
         self._offset = int(offset)
@@ -925,8 +921,23 @@ class PawchiveTabsBar(QWidget):
         self.tab_bar.currentChanged.connect(self._on_tab_bar_activated)
         self.tab_bar.tabBarClicked.connect(self._on_tab_bar_activated)
         self.tab_bar.tabCloseRequested.connect(self._on_tab_close_requested)
-        theme_mgr.subscribe(self._apply_theme)
-        self.destroyed.connect(self._on_destroyed)
+        import weakref
+
+        weak_self = weakref.ref(self)
+
+        def _on_theme(*args) -> None:
+            owner = weak_self()
+            if owner is None:
+                theme_mgr.unsubscribe(_on_theme)
+                return
+            owner._apply_theme(*args)
+
+        def _cleanup_theme(_obj=None) -> None:
+            theme_mgr.unsubscribe(_on_theme)
+
+        self._theme_listener = _on_theme
+        theme_mgr.subscribe(_on_theme)
+        self.destroyed.connect(_cleanup_theme)
         self._apply_theme()
         self._sync_shared_toolbar()
 
@@ -1244,15 +1255,29 @@ class PawchiveTabsBar(QWidget):
 
     # ---- 主题 ----
     def _apply_theme(self, *_args):
-        if self.tab_strip is not None:
+        try:
+            from shiboken6 import isValid as _qt_is_valid
+        except ImportError:
+            def _qt_is_valid(obj) -> bool:
+                return obj is not None
+        if not _qt_is_valid(self):
+            listener = getattr(self, "_theme_listener", None)
+            if listener is not None:
+                theme_mgr.unsubscribe(listener)
+            return
+        if self.tab_strip is not None and _qt_is_valid(self.tab_strip):
             apply_tab_strip_style(self.tab_strip)
-        if self.toolbar is not None:
+        if self.toolbar is not None and _qt_is_valid(self.toolbar):
             toolbar_css = build_grid_stylesheet(PawchiveUiPalette.current())
             self.toolbar.setStyleSheet(toolbar_css)
-        for tab in self._tabs.values():
-            tab.apply_theme()
+        for tab in list(self._tabs.values()):
+            if _qt_is_valid(tab):
+                tab.apply_theme()
 
     def _on_destroyed(self, _obj=None):
+        listener = getattr(self, "_theme_listener", None)
+        if listener is not None:
+            theme_mgr.unsubscribe(listener)
         theme_mgr.unsubscribe(self._apply_theme)
 
 
