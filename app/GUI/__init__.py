@@ -559,6 +559,8 @@ class SettingInterface(QFrame):
         #: Set when a manual click lands while the automatic probe is in flight.
         self._manual_update_check_pending = False
         self._update_check_timer = None
+        self._skipped_update_dialog = None
+        self.viewer_cache_row = None
         #: Tabs whose cards are constructed. Only ``general`` is built at
         #: startup; the rest are built on first visit (``_ensure_setting_tab``).
         self._built_setting_tabs: set[str] = {"general"}
@@ -786,6 +788,17 @@ class SettingInterface(QFrame):
             # re-enter the click handler.
             self.tab_bar.setCurrentIndex(index)
         self.pages_stack.setCurrentIndex(index)
+        if key == "general":
+            self._refresh_viewer_cache_row()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._refresh_viewer_cache_row()
+
+    def _refresh_viewer_cache_row(self) -> None:
+        row = getattr(self, "viewer_cache_row", None)
+        if row is not None:
+            row.refresh()
 
     _TAB_BUILDERS: t.ClassVar[dict[str, str]] = {
         "danbooru": "_build_danbooru_page",
@@ -930,12 +943,24 @@ class SettingInterface(QFrame):
         # one card under the general tab; danbooru's page keeps only site rows.
         # build_viewer_settings walks the shared description table, so a new row
         # added there (e.g. source_mode) shows up here automatically.
-        from app.GUI.viewer.settings import build_viewer_settings, viewer_store
+        from app.GUI.viewer.settings import (
+            add_viewer_cache_row,
+            build_viewer_settings,
+            viewer_store,
+        )
 
         self.viewer_card = ElidedGroupHeaderCardWidget(self)
         self.viewer_card.setTitle(qtTrId("settings.general.viewer_card"))
         self.viewer_card.setBorderRadius(8)
-        self.viewer_setting_rows = build_viewer_settings(self.viewer_card, viewer_store())
+        _viewer_store = viewer_store()
+        self.viewer_setting_rows = build_viewer_settings(self.viewer_card, _viewer_store)
+        self.viewer_cache_row = add_viewer_cache_row(
+            self.viewer_card,
+            _viewer_store,
+            on_cleared=lambda: self._present_toast(
+                qtTrId("settings_ux.viewer_cache.cleared_toast"), level="info"
+            ),
+        )
         layout.addWidget(self.viewer_card)
         self._yield_splash_paint()
 
@@ -996,7 +1021,10 @@ class SettingInterface(QFrame):
         # Last real row, just before the stretch: a manual probe belongs next to
         # the values, not in a separate "about" surface.
         self.update_check_card = UpdateCheckCard(
-            self, current_version=APP_VERSION, on_check=self._on_manual_update_check,
+            self,
+            current_version=APP_VERSION,
+            on_check=self._on_manual_update_check,
+            on_view_skipped=self._on_view_skipped_update,
         )
         layout.insertWidget(layout.count() - 1, self.update_check_card)
         self._yield_splash_paint()
@@ -1596,6 +1624,9 @@ class SettingInterface(QFrame):
             card = getattr(self, "update_available_card", None)
             if card is not None:
                 card.clear_update()
+            check_card = getattr(self, "update_check_card", None)
+            if check_card is not None:
+                check_card.clear_skipped_update()
             self._sync_update_badge(False)
             if manual:
                 self._present_toast(
@@ -1606,15 +1637,24 @@ class SettingInterface(QFrame):
         self._cache_update_info(info)
         acggr_cfg.save()
         skipped = str(acggr_cfg.updateSkippedVersion.value or "").strip()
-        if not manual and info.version == skipped:
-            # Dismissed this version: honour silently on the automatic path
-            # (make sure no banner for another version lingers). An explicit
-            # check still shows the banner -- the user asked again.
+        check_card = getattr(self, "update_check_card", None)
+        if info.version == skipped:
+            # Dismissed this version: keep the startup/automatic path completely
+            # silent, and on an explicit manual check reveal only the lightweight
+            # inline prompt next to the check button so the user can inspect or
+            # un-skip without a disruptive banner.
             card = getattr(self, "update_available_card", None)
             if card is not None:
                 card.clear_update()
             self._sync_update_badge(False)
+            if check_card is not None:
+                if manual:
+                    check_card.show_skipped_update(info)
+                else:
+                    check_card.clear_skipped_update()
             return
+        if check_card is not None:
+            check_card.clear_skipped_update()
         self._show_update_available(info, scroll=manual)
 
     def _on_update_probe_error(self, error, *, manual: bool) -> None:
@@ -1750,9 +1790,57 @@ class SettingInterface(QFrame):
         card = getattr(self, "update_available_card", None)
         if card is not None:
             card.clear_update()
+        check_card = getattr(self, "update_check_card", None)
+        if check_card is not None:
+            check_card.clear_skipped_update()
         self._sync_update_badge(False)
         self._present_toast(
             qtTrId("settings.update.skipped_toast").format(version=version), level="info")
+
+    def _on_view_skipped_update(self, info) -> None:
+        """Open ``UpdateDetailsDialog`` for a manually inspected skipped version."""
+        if info is None or self._skipped_update_dialog is not None:
+            return
+        from app.GUI.settings_update import UpdateDetailsDialog
+
+        host = self.window() or self
+        dialog = UpdateDetailsDialog(
+            info,
+            host,
+            on_skip=self._on_skip_update_version,
+            on_unskip=self._on_unskip_update_version,
+            on_install=self._on_install_update,
+            is_skipped=True,
+        )
+        self._skipped_update_dialog = dialog
+
+        def _on_closed(_code: int = 0, dlg=dialog) -> None:
+            if self._skipped_update_dialog is dlg:
+                self._skipped_update_dialog = None
+            dlg.deleteLater()
+
+        dialog.finished.connect(_on_closed)
+        dialog.open()
+
+    def _on_unskip_update_version(self, version: str) -> None:
+        """Restore visibility for a previously skipped release."""
+        check_card = getattr(self, "update_check_card", None)
+        restored_info = check_card.skipped_info if check_card is not None else None
+        acggr_cfg.updateSkippedVersion.value = ""
+        acggr_cfg.save()
+        if check_card is not None:
+            check_card.clear_skipped_update()
+        if restored_info is None:
+            restored_info = self._cached_update_info()
+        if restored_info is not None:
+            card = getattr(self, "update_available_card", None)
+            if card is not None:
+                card.apply_update(restored_info, current_version=APP_VERSION)
+            self._sync_update_badge(True)
+        self._present_toast(
+            qtTrId("settings_ux.update.unskipped_toast").format(version=version),
+            level="info",
+        )
 
     def _import_marker_path(self):
         from app import CGS_IMPORT_MARKER

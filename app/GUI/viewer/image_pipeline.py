@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -31,8 +32,12 @@ logger = logging.getLogger(__name__)
 
 ImageTier = t.Literal["thumb", "preview", "original"]
 
+#: 可选磁盘缓存上限档位（MiB）：256MB / 512MB / 1GB。
+VIEWER_CACHE_LIMIT_CHOICES_MB: tuple[int, ...] = (256, 512, 1024)
+DEFAULT_CACHE_LIMIT_MB: int = 512
+
 #: 磁盘缓存总预算（字节）。集中常量，便于实测后调。
-SOURCE_CACHE_BUDGET_BYTES: int = 512 * 1024 * 1024
+SOURCE_CACHE_BUDGET_BYTES: int = DEFAULT_CACHE_LIMIT_MB * 1024 * 1024
 
 #: 预览档解码边的最小值：太小的画布不值得为它缩解码，避免糊。
 _MIN_PREVIEW_EDGE = 256
@@ -161,6 +166,77 @@ def throughput_of(site: str) -> float:
     return rate if rate > 0 else -1.0
 
 
+def reset_throughput(site: t.Optional[str] = None) -> None:
+    """清空单站或全部站点的 EWMA 吞吐缓存（用于测试隔离或显式重置）。"""
+    with _throughput_lock:
+        if site is None:
+            _throughput.clear()
+        else:
+            _throughput.pop(str(site or ""), None)
+
+
+def throughput_snapshot(sites: tuple[str, ...] = ("danbooru", "pawchive")) -> dict[str, float]:
+    """一次读取多个站点的 EWMA 吞吐估计（bytes/ms，未知为 ``-1.0``）。"""
+    return {str(site): throughput_of(site) for site in sites}
+
+
+def normalize_cache_limit_mb(value: t.Any) -> int:
+    """把配置里的缓存上限（MiB）归一到受支持档位（256 / 512 / 1024）。"""
+    try:
+        mb = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_CACHE_LIMIT_MB
+    return mb if mb in VIEWER_CACHE_LIMIT_CHOICES_MB else DEFAULT_CACHE_LIMIT_MB
+
+
+def cache_limit_mb_to_bytes(limit_mb: t.Any) -> int:
+    """把 MiB 档位换算成字节上限。"""
+    return normalize_cache_limit_mb(limit_mb) * 1024 * 1024
+
+
+def format_cache_bytes(nbytes: t.Any) -> str:
+    """把字节占用格式化成简洁可读串（``0 MB`` / ``12.4 MB`` / ``1.02 GB``）。"""
+    try:
+        size = max(0, int(nbytes or 0))
+    except (TypeError, ValueError):
+        size = 0
+    if size == 0:
+        return "0 MB"
+    if size < 100 * 1024:
+        return f"{size / 1024:.1f} KB"
+    if size < 1024 * 1024 * 1024:
+        return f"{size / (1024 * 1024):.1f} MB"
+    return f"{size / (1024 ** 3):.2f} GB"
+
+
+def format_cache_limit(budget_bytes: t.Any) -> str:
+    """把字节预算格式化成上限标签（``256 MB`` / ``512 MB`` / ``1 GB``）。"""
+    try:
+        size = max(0, int(budget_bytes or 0))
+    except (TypeError, ValueError):
+        size = SOURCE_CACHE_BUDGET_BYTES
+    mb = size / (1024 * 1024)
+    if mb >= 1024 and abs(mb - round(mb / 1024) * 1024) < 0.5:
+        return f"{int(round(mb / 1024))} GB"
+    return f"{int(round(mb))} MB"
+
+
+def format_throughput(rate_bytes_per_ms: t.Any, *, unknown: str = "--") -> str:
+    """把 ``throughput_of`` 的 bytes/ms 转成人可读速率（如 ``1.8 MB/s``）。"""
+    try:
+        rate = float(rate_bytes_per_ms)
+    except (TypeError, ValueError):
+        return unknown
+    if not math.isfinite(rate) or rate <= 0:
+        return unknown
+    bps = rate * 1000.0
+    if bps >= 1024 * 1024:
+        return f"{bps / (1024 * 1024):.1f} MB/s"
+    if bps >= 1024:
+        return f"{bps / 1024:.0f} KB/s"
+    return f"{bps:.0f} B/s"
+
+
 def canonical_url(url: str, *, attachment: t.Any = None) -> str:
     """把 URL 归一成可长期做缓存键的稳定串。
 
@@ -196,6 +272,18 @@ def _default_cache_root() -> Path:
         return Path.cwd() / "__temp" / "viewer_img_cache"
 
 
+def _default_cache_budget_bytes() -> int:
+    try:
+        from core.config.qc import danbooru_cfg
+
+        item = getattr(danbooru_cfg, "viewerImageCacheLimitMB", None)
+        if item is not None:
+            return cache_limit_mb_to_bytes(item.value)
+    except Exception:  # noqa: BLE001 - 极早期 import/测试隔离态退回默认预算
+        logger.debug("viewer image cache limit config unavailable; using default budget", exc_info=True)
+    return SOURCE_CACHE_BUDGET_BYTES
+
+
 class ThumbnailDiskCache:
     """缩略图/预览字节的磁盘 LRU（跨进程复用，键已 canonical 化）。"""
 
@@ -211,6 +299,35 @@ class ThumbnailDiskCache:
     @property
     def root(self) -> Path:
         return self._root
+
+    @property
+    def budget_bytes(self) -> int:
+        with self._lock:
+            return int(self._budget_bytes)
+
+    def total_bytes(self) -> int:
+        """返回索引记录的总占用字节数（惰性加载 index.json，不扫盘）。"""
+        with self._lock:
+            self._load_index_locked()
+            return int(self._total_bytes)
+
+    def entry_count(self) -> int:
+        """返回当前索引中的缓存条目数。"""
+        with self._lock:
+            return len(self._load_index_locked())
+
+    def set_budget_bytes(self, budget_bytes: int) -> int:
+        """动态调整磁盘缓存预算（字节），下调时立即按 LRU 淘汰并落盘索引。"""
+        new_budget = max(0, int(budget_bytes))
+        with self._lock:
+            self._budget_bytes = new_budget
+            self._load_index_locked()
+            before_bytes = self._total_bytes
+            before_count = len(self._index or {})
+            self._evict_locked()
+            if self._total_bytes != before_bytes or len(self._index or {}) != before_count:
+                self._save_index_locked()
+            return int(self._total_bytes)
 
     @staticmethod
     def key(url: str, edge: int, *, attachment: t.Any = None) -> str:
@@ -332,18 +449,32 @@ class ThumbnailDiskCache:
                 pass
             self._save_index_locked()
 
-    def clear(self) -> None:
+    def clear(self) -> int:
+        """清空磁盘上的缓存文件与索引，返回清理前索引记录的字节数。"""
         with self._lock:
+            self._load_index_locked()
+            freed = int(self._total_bytes)
             self._index = {}
             self._total_bytes = 0
-            try:
-                for shard in self._root.glob("*"):
-                    if shard.is_dir():
-                        for entry in shard.glob("*.bin"):
-                            entry.unlink(missing_ok=True)
-                (self._root / self.INDEX_NAME).unlink(missing_ok=True)
-            except OSError:
-                logger.debug("thumbnail cache clear failed", exc_info=True)
+            if self._root.exists():
+                try:
+                    for shard in self._root.glob("*"):
+                        if shard.is_dir():
+                            for pattern in ("*.bin", "*.tmp"):
+                                for entry in shard.glob(pattern):
+                                    try:
+                                        entry.unlink(missing_ok=True)
+                                    except OSError:
+                                        logger.debug("thumbnail cache entry unlink failed: %s", entry, exc_info=True)
+                    for tmp_index in self._root.glob(f".{self.INDEX_NAME}.*.tmp"):
+                        try:
+                            tmp_index.unlink(missing_ok=True)
+                        except OSError:
+                            logger.debug("thumbnail cache temp index unlink failed: %s", tmp_index, exc_info=True)
+                    (self._root / self.INDEX_NAME).unlink(missing_ok=True)
+                except OSError:
+                    logger.debug("thumbnail cache clear failed", exc_info=True)
+            return freed
 
 
 def get_disk_cache() -> ThumbnailDiskCache:
@@ -351,18 +482,27 @@ def get_disk_cache() -> ThumbnailDiskCache:
     global _disk_cache
     with _disk_cache_lock:
         if _disk_cache is None:
-            _disk_cache = ThumbnailDiskCache()
+            _disk_cache = ThumbnailDiskCache(budget_bytes=_default_cache_budget_bytes())
         return _disk_cache
 
 
 __all__ = [
+    "DEFAULT_CACHE_LIMIT_MB",
     "ImageTier",
     "SOURCE_CACHE_BUDGET_BYTES",
     "ThumbnailDiskCache",
+    "VIEWER_CACHE_LIMIT_CHOICES_MB",
+    "cache_limit_mb_to_bytes",
     "canonical_url",
     "decode_scaled",
+    "format_cache_bytes",
+    "format_cache_limit",
+    "format_throughput",
     "get_disk_cache",
+    "normalize_cache_limit_mb",
     "record_throughput",
+    "reset_throughput",
     "throughput_of",
+    "throughput_snapshot",
     "tier_edge",
 ]

@@ -18,14 +18,18 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, qtTrId
-from PySide6.QtWidgets import QHBoxLayout
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QHBoxLayout, QWidget
 from qfluentwidgets import (
     FluentIcon as FIF,
+    HyperlinkButton,
+    InfoBadge,
     PrimaryPushSettingCard,
     PushButton,
     SubtitleLabel,
     TextBrowser,
     TransparentToolButton,
+    setCustomStyleSheet,
 )
 
 import res
@@ -64,6 +68,26 @@ def _is_prerelease_version(version: str) -> bool:
         return bool(is_prerelease(version))
     except Exception:  # noqa: BLE001 - a heading must not break the dialog
         return False
+
+
+def _resolve_update_channel(info: UpdateInfo) -> str:
+    """Resolve release channel as ``"preview"`` or ``"stable"`` from metadata/version."""
+    raw_channel = str(getattr(info, "channel", "") or "").strip().lower()
+    if raw_channel in {"preview", "pre", "prerelease", "beta", "alpha", "rc", "nightly", "canary"}:
+        return "preview"
+    if raw_channel in {"stable", "release", "final"}:
+        return "stable"
+    raw_prerelease = getattr(info, "prerelease", None)
+    if isinstance(raw_prerelease, bool):
+        return "preview" if raw_prerelease else "stable"
+    return "preview" if _is_prerelease_version(str(getattr(info, "version", "") or "")) else "stable"
+
+
+def _display_version(version: str) -> str:
+    cleaned = str(version or "").strip()
+    if not cleaned:
+        return ""
+    return cleaned if cleaned.startswith(("v", "V")) else f"v{cleaned}"
 
 
 def _release_day(published_at: str) -> str:
@@ -215,22 +239,44 @@ class UpdateDetailsDialog(InWindowModalLayer):
         parent,
         *,
         on_skip: Callable[[str], None] | None = None,
+        on_unskip: Callable[[str], None] | None = None,
         on_install: Callable[[str], None] | None = None,
+        is_skipped: bool = False,
         lang: str | None = None,
     ):
         super().__init__(parent)
         self._info = info
         self._on_skip = on_skip
+        self._on_unskip = on_unskip
         self._on_install = on_install
+        self._is_skipped = bool(is_skipped)
+        self._channel = _resolve_update_channel(info)
 
         # Two literal calls, not a computed key: the i18n scanner reads
         # ``qtTrId("...")`` literals by AST, so a ``title_key`` variable would
         # silently drop both wordings from the tables.
-        if _is_prerelease_version(info.version):
+        if self._channel == "preview":
             title = qtTrId("settings.update.dialog_preview").format(version=info.version)
+            badge_text = qtTrId("settings_ux.update.channel_preview")
+            badge_light, badge_dark = QColor("#d97706"), QColor("#b45309")
         else:
             title = qtTrId("settings.update.dialog_stable").format(version=info.version)
+            badge_text = qtTrId("settings_ux.update.channel_stable")
+            badge_light, badge_dark = QColor("#15803d"), QColor("#166534")
         self.titleLabel = SubtitleLabel(title, self)
+
+        self.channelBadge = InfoBadge.custom(badge_text, badge_light, badge_dark, parent=self)
+        self.channelBadge.setObjectName("UpdateChannelBadge")
+        self.channelBadge.setProperty("channel", self._channel)
+        self.channelBadge.setAlignment(Qt.AlignCenter)
+        self.channelBadge.setFixedHeight(22)
+        badge_qss = (
+            "InfoBadge#UpdateChannelBadge {"
+            " color: #ffffff; font-weight: 600; padding: 2px 8px;"
+            " }"
+        )
+        setCustomStyleSheet(self.channelBadge, badge_qss, badge_qss)
+        self.channelBadge.adjustSize()
 
         # Dismissal is an icon affordance, not a third text button: "稍后"-style
         # wording made the user ask what it even means, and the banner behind the
@@ -242,7 +288,8 @@ class UpdateDetailsDialog(InWindowModalLayer):
         self.headerLayout.setContentsMargins(0, 0, 0, 0)
         self.headerLayout.setSpacing(8)
         self.headerLayout.addWidget(self.titleLabel, 1)
-        self.headerLayout.addWidget(self.closeButton, 0, Qt.AlignTop)
+        self.headerLayout.addWidget(self.channelBadge, 0, Qt.AlignVCenter)
+        self.headerLayout.addWidget(self.closeButton, 0, Qt.AlignVCenter)
 
         self.browser = TextBrowser(self)
         # Notes carry links (compare-URL, issue refs). Handing them to the OS
@@ -271,9 +318,14 @@ class UpdateDetailsDialog(InWindowModalLayer):
         # covered by the close icon above; there is no separate "later" button.
         self.yesButton.setText(qtTrId("settings.update.install_now"))
         self.cancelButton.hide()
-        # Skipping a version is a decision, not a way to close the box, so it
-        # stays parked on the far left.
-        self.skipButton = PushButton(qtTrId("settings.update.skip_version"), self.buttonGroup)
+        # Skipping/unskipping a version is a decision, not a way to close the
+        # box, so it stays parked on the far left.
+        skip_label = (
+            qtTrId("settings_ux.update.unskip_version")
+            if self._is_skipped and self._on_unskip is not None
+            else qtTrId("settings.update.skip_version")
+        )
+        self.skipButton = PushButton(skip_label, self.buttonGroup)
         self.skipButton.clicked.connect(self._on_skip_clicked)
         self.buttonLayout.insertWidget(0, self.skipButton, 0, Qt.AlignVCenter)
         # Hiding the cancel button leaves qfw's stretch on the primary, which
@@ -337,7 +389,9 @@ class UpdateDetailsDialog(InWindowModalLayer):
         # skip twice (or persist a version the dialog is about to forget).
         self.skipButton.setEnabled(False)
         version = str(self._info.version)
-        if self._on_skip is not None:
+        if self._is_skipped and self._on_unskip is not None:
+            self._on_unskip(version)
+        elif self._on_skip is not None:
             self._on_skip(version)
         self.accept()
 
@@ -356,22 +410,63 @@ class UpdateCheckCard(WidgetSettingCard):
         *,
         current_version: str = "",
         on_check: Callable[[], None] | None = None,
+        on_view_skipped: Callable[[UpdateInfo], None] | None = None,
     ):
-        self.button = PushButton(qtTrId("settings.update.check_button"))
+        self._actions = QWidget()
+        self._actions.setObjectName("UpdateCheckActions")
+        actions_layout = QHBoxLayout(self._actions)
+        actions_layout.setContentsMargins(0, 0, 0, 0)
+        actions_layout.setSpacing(8)
+
+        self.skippedButton = HyperlinkButton("", "", self._actions, icon=FIF.INFO)
+        self.skippedButton.setObjectName("UpdateSkippedNoticeButton")
+        self.skippedButton.hide()
+
+        self.button = PushButton(qtTrId("settings.update.check_button"), self._actions)
+        actions_layout.addWidget(self.skippedButton, 0, Qt.AlignVCenter)
+        actions_layout.addWidget(self.button, 0, Qt.AlignVCenter)
+
         super().__init__(
             FIF.SYNC,
             qtTrId("settings.update.check_title"),
             qtTrId("settings.update.check_hint").format(version=current_version),
-            self.button,
+            self._actions,
             parent,
         )
         self.setObjectName("UpdateCheckCard")
         self._on_check = on_check
+        self._on_view_skipped = on_view_skipped
         self._checking = False
+        self._skipped_info: UpdateInfo | None = None
         if on_check is not None:
             # ``clicked`` emits a bool; routed through a slot so ``on_check``
             # keeps its documented zero-argument signature.
             self.button.clicked.connect(self._request_check)
+        self.skippedButton.clicked.connect(self._request_view_skipped)
+
+    @property
+    def skipped_info(self) -> UpdateInfo | None:
+        return self._skipped_info
+
+    def show_skipped_update(self, info: UpdateInfo) -> None:
+        """Reveal the inline skipped-version link next to the manual check button."""
+        self._skipped_info = info
+        display_ver = _display_version(str(getattr(info, "version", "") or ""))
+        self.skippedButton.setText(
+            qtTrId("settings_ux.update.skipped_notice").format(version=display_ver)
+        )
+        self.skippedButton.show()
+
+    def clear_skipped_update(self) -> None:
+        """Hide and blank the inline skipped-version link."""
+        self._skipped_info = None
+        self.skippedButton.setText("")
+        self.skippedButton.hide()
+
+    def _request_view_skipped(self) -> None:
+        if self._skipped_info is None or self._on_view_skipped is None:
+            return
+        self._on_view_skipped(self._skipped_info)
 
     def _request_check(self) -> None:
         if self._checking or self._on_check is None:

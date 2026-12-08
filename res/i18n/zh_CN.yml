@@ -708,3 +708,23 @@ tour:
 website:
   release_page:
     inaccessible: <a href="%s">发布页</a>访问失效，<br>参考<a href="https://cgs.101114105.xyz/faq/extra">📒域名相关</a>处理[%s]
+
+# settings-ux
+settings_ux:
+  update:
+    channel_preview: Preview
+    channel_stable: Stable
+    skipped_notice: 最新版 {version} 曾被跳过 · 查看更新说明
+    unskip_version: 取消跳过
+    unskipped_toast: 已恢复 {version} 的更新提醒
+  viewer_cache:
+    cap_1g: 1 GB
+    cap_256m: 256 MB
+    cap_512m: 512 MB
+    clear_button: 清空图片缓存
+    cleared_toast: 已清空图片缓存
+    desc_no_speed: 已用 {used} / {limit} · 实测速率：暂无测速
+    desc_with_speed: 已用 {used} / {limit} · 测速 {speed}
+    speed_none: 暂无测速
+    title: 图片磁盘缓存
+    tooltip: "图片缓存目录：{path}\n当前占用：{used} / {limit}（{count} 项）\nDanbooru 实测速率：{danbooru_speed}\nPawchive 实测速率：{pawchive_speed}"

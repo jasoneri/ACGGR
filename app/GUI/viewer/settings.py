@@ -166,6 +166,44 @@ def viewer_source_mode(store: t.Any = None) -> str:
     return raw if raw in _SOURCE_MODES else "auto"
 
 
+def viewer_image_cache_limit_mb(store: t.Any = None) -> int:
+    """viewer 图片磁盘缓存上限（MiB）：``256`` / ``512`` / ``1024``。"""
+    from app.GUI.viewer.image_pipeline import DEFAULT_CACHE_LIMIT_MB, normalize_cache_limit_mb
+
+    resolved_store = store if store is not None else viewer_store()
+    item = getattr(resolved_store, "viewerImageCacheLimitMB", None)
+    if item is None:
+        return DEFAULT_CACHE_LIMIT_MB
+    return normalize_cache_limit_mb(item.value)
+
+
+def set_viewer_image_cache_limit_mb(
+    limit_mb: int,
+    *,
+    store: t.Any = None,
+    cache: t.Any = None,
+) -> int:
+    """持久化新的缓存上限档位并立即应用到 ``ThumbnailDiskCache``（含 LRU 淘汰）。"""
+    from app.GUI.viewer.image_pipeline import (
+        cache_limit_mb_to_bytes,
+        get_disk_cache,
+        normalize_cache_limit_mb,
+    )
+
+    normalized = normalize_cache_limit_mb(limit_mb)
+    resolved_store = store if store is not None else viewer_store()
+    item = getattr(resolved_store, "viewerImageCacheLimitMB", None)
+    if item is not None:
+        item.value = normalized
+        save = getattr(resolved_store, "save", None)
+        if callable(save):
+            save()
+    resolved_cache = cache if cache is not None else get_disk_cache()
+    if resolved_cache is not None:
+        resolved_cache.set_budget_bytes(cache_limit_mb_to_bytes(normalized))
+    return normalized
+
+
 # ---- source_mode 热切换广播（站点无关）----
 # 档位改动必须让**已打开**的 viewer 立即按新档重出图（用户现场诉求：改成原图却
 # 还是缩略图，因为没人把变更推给活着的浮窗）。两站纪律都禁止彼此 import，所以
@@ -342,6 +380,148 @@ def build_viewer_settings(card, store: t.Any = None) -> dict[str, t.Any]:
     return rows
 
 
+class ViewerImageCacheRow:
+    """Settings 页 Viewer 区块的紧凑图片磁盘缓存与实测吞吐行。
+
+    展示 ``已用 XX MB / 512 MB``、实测 EWMA 速率（danbooru / pawchive，无样本优雅降级），
+    并提供上限档位切换（256 MB / 512 MB / 1 GB，立即 LRU 裁剪并持久化）与一键清空按钮。
+    """
+
+    def __init__(
+        self,
+        card,
+        *,
+        store: t.Any = None,
+        cache: t.Any = None,
+        on_cleared: t.Callable[[], None] | None = None,
+    ):
+        from PySide6.QtWidgets import QHBoxLayout, QWidget
+        from qfluentwidgets import ComboBox, FluentIcon as FIF, PushButton
+
+        from app.GUI.viewer.image_pipeline import get_disk_cache
+
+        self._store = store if store is not None else viewer_store()
+        self._cache = cache if cache is not None else get_disk_cache()
+        self._on_cleared = on_cleared
+
+        # 确保传入缓存实例与持久化上限对齐（例如刚从配置恢复的 256MB / 1GB）。
+        saved_limit_mb = viewer_image_cache_limit_mb(self._store)
+        expected_budget = saved_limit_mb * 1024 * 1024
+        if self._cache.budget_bytes != expected_budget:
+            self._cache.set_budget_bytes(expected_budget)
+
+        self.controls = QWidget(card)
+        self.controls.setObjectName("ViewerImageCacheControls")
+        controls_layout = QHBoxLayout(self.controls)
+        controls_layout.setContentsMargins(0, 0, 0, 0)
+        controls_layout.setSpacing(8)
+
+        self.limit_combo = ComboBox(self.controls)
+        self.limit_combo.setObjectName("ViewerCacheLimitCombo")
+        self.limit_combo.setMinimumWidth(96)
+        self.limit_combo.addItem(qtTrId("settings_ux.viewer_cache.cap_256m"), userData=256)
+        self.limit_combo.addItem(qtTrId("settings_ux.viewer_cache.cap_512m"), userData=512)
+        self.limit_combo.addItem(qtTrId("settings_ux.viewer_cache.cap_1g"), userData=1024)
+
+        self.clear_button = PushButton(
+            qtTrId("settings_ux.viewer_cache.clear_button"), self.controls
+        )
+        self.clear_button.setObjectName("ViewerCacheClearButton")
+
+        controls_layout.addWidget(self.limit_combo)
+        controls_layout.addWidget(self.clear_button)
+
+        self.group = card.addGroup(
+            FIF.PHOTO,
+            qtTrId("settings_ux.viewer_cache.title"),
+            "",
+            self.controls,
+        )
+        self.group.setObjectName("ViewerImageCacheRow")
+
+        self._sync_combo_to_limit(saved_limit_mb)
+        self.limit_combo.currentIndexChanged.connect(self._on_limit_changed)
+        self.clear_button.clicked.connect(self._on_clear_clicked)
+        self.refresh()
+
+    def _sync_combo_to_limit(self, limit_mb: int) -> None:
+        index = self.limit_combo.findData(int(limit_mb))
+        if index < 0:
+            index = self.limit_combo.findData(512)
+        blocked = self.limit_combo.blockSignals(True)
+        try:
+            if index >= 0:
+                self.limit_combo.setCurrentIndex(index)
+        finally:
+            self.limit_combo.blockSignals(blocked)
+
+    def _on_limit_changed(self, _index: int) -> None:
+        selected = self.limit_combo.currentData()
+        if selected is None:
+            return
+        set_viewer_image_cache_limit_mb(int(selected), store=self._store, cache=self._cache)
+        self.refresh()
+
+    def _on_clear_clicked(self) -> None:
+        self._cache.clear()
+        self.refresh()
+        if self._on_cleared is not None:
+            self._on_cleared()
+
+    def refresh(self) -> str:
+        """从 ``ThumbnailDiskCache`` 与 EWMA 吞吐刷新当前展示文案和悬停提示。"""
+        from app.GUI.viewer.image_pipeline import (
+            format_cache_bytes,
+            format_cache_limit,
+            format_throughput,
+            throughput_of,
+        )
+
+        used_text = format_cache_bytes(self._cache.total_bytes())
+        limit_text = format_cache_limit(self._cache.budget_bytes)
+        count = self._cache.entry_count()
+
+        danbooru_bpm = throughput_of("danbooru")
+        pawchive_bpm = throughput_of("pawchive")
+        unknown_label = qtTrId("settings_ux.viewer_cache.speed_none")
+        danbooru_short = format_throughput(danbooru_bpm, unknown="--")
+        pawchive_short = format_throughput(pawchive_bpm, unknown="--")
+
+        if danbooru_bpm > 0 or pawchive_bpm > 0:
+            speed_summary = f"Danbooru {danbooru_short} / Pawchive {pawchive_short}"
+            content = qtTrId("settings_ux.viewer_cache.desc_with_speed").format(
+                used=used_text, limit=limit_text, speed=speed_summary
+            )
+        else:
+            content = qtTrId("settings_ux.viewer_cache.desc_no_speed").format(
+                used=used_text, limit=limit_text
+            )
+
+        tooltip = qtTrId("settings_ux.viewer_cache.tooltip").format(
+            path=str(self._cache.root),
+            used=used_text,
+            limit=limit_text,
+            count=count,
+            danbooru_speed=format_throughput(danbooru_bpm, unknown=unknown_label),
+            pawchive_speed=format_throughput(pawchive_bpm, unknown=unknown_label),
+        )
+        self.group.setContent(content)
+        self.group.setToolTip(tooltip)
+        self.controls.setToolTip(tooltip)
+        return content
+
+
+def add_viewer_cache_row(
+    card,
+    store: t.Any = None,
+    *,
+    cache: t.Any = None,
+    on_cleared: t.Callable[[], None] | None = None,
+) -> ViewerImageCacheRow:
+    """在 Viewer 设置卡内追加图片磁盘缓存与实测吞吐观测行。"""
+    return ViewerImageCacheRow(card, store=store, cache=cache, on_cleared=on_cleared)
+
+
 __all__ = [
     "FALLBACK_DEFAULT_PIN",
     "FALLBACK_VIEW_RATIO_PERCENT",
@@ -350,15 +530,19 @@ __all__ = [
     "ROW_SWITCH",
     "VIEWER_SETTINGS",
     "VIEWER_SETTING_BUILDERS",
+    "ViewerImageCacheRow",
     "ViewerSetting",
+    "add_viewer_cache_row",
     "add_viewer_setting",
     "available_viewer_settings",
     "build_viewer_settings",
     "get_viewer_setting",
     "make_viewer_setting_widget",
+    "set_viewer_image_cache_limit_mb",
     "subscribe_source_mode_changed",
     "emit_source_mode_changed",
     "viewer_default_pin",
+    "viewer_image_cache_limit_mb",
     "viewer_source_mode",
     "viewer_setting_item",
     "viewer_setting_value",

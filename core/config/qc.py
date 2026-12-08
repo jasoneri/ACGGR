@@ -347,6 +347,8 @@ class DanbooruConfig(_NoSharedThemeSection):
     view_ratio = RangeConfigItem("Viewer", "ViewRatio", _default_danbooru_view_ratio(), RangeValidator(30, 100), restart=False)
     # viewer 显示清晰度档位：auto=按实测网速自适应选原图/缩略图，on=恒用原图，off=恒用缩略图。
     viewerSourceMode = ConfigItem("Viewer", "SourceMode", "auto", restart=False)
+    # viewer 图片磁盘缓存上限（MB）：256 / 512 / 1024。
+    viewerImageCacheLimitMB = ConfigItem("Viewer", "ImageCacheLimitMB", 512, restart=False)
     #: 网格列表隐藏「不可预览」条目（无受支持原图 / 无可播视频 / 无静态预览件）。
     #: 只影响显示与 viewer 上/下一张序列；服务端结果、分页与裁剪算术均不受影响。
     hideUnpreviewable = ConfigItem("Grid", "HideUnpreviewable", True, restart=False)

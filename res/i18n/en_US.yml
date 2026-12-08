@@ -708,3 +708,23 @@ tour:
 website:
   release_page:
     inaccessible: <a href="%s">Release page</a> inaccessible<br>Refer to📒Extra Notes Section 2 for [%s] resolution
+
+# settings-ux
+settings_ux:
+  update:
+    channel_preview: Preview
+    channel_stable: Stable
+    skipped_notice: Latest {version} was skipped · View release notes
+    unskip_version: Unskip this version
+    unskipped_toast: Restored update notice for {version}
+  viewer_cache:
+    cap_1g: 1 GB
+    cap_256m: 256 MB
+    cap_512m: 512 MB
+    clear_button: Clear image cache
+    cleared_toast: Image cache cleared
+    desc_no_speed: 'Used {used} / {limit} · Speed: --'
+    desc_with_speed: Used {used} / {limit} · {speed}
+    speed_none: '--'
+    title: Image disk cache
+    tooltip: "Cache directory: {path}\nUsage: {used} / {limit} ({count} items)\nDanbooru throughput: {danbooru_speed}\nPawchive throughput: {pawchive_speed}"
