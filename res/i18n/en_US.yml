@@ -629,6 +629,8 @@ settings:
     view_details: What is new
 shortcuts:
   danbooru:
+    autocomplete_close: Close tag autocomplete & keep input
+    autocomplete_page: Jump 5 items in tag autocomplete
     close_tab: Close active search tab
     extra_search: Append first extra filter & search
     sort_score: Switch to score descending order
@@ -641,7 +643,7 @@ shortcuts:
     cheatsheet: Toggle this shortcuts cheatsheet
     tour_nav: Tour back / next / skip
   group:
-    danbooru_grid: Danbooru grid & tabs
+    danbooru_grid: Danbooru search, grid & tabs
     global: Global & guided tour
     viewer: Detail Viewer (Danbooru & Pawchive)
   key:

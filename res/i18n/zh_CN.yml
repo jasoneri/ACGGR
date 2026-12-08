@@ -629,6 +629,8 @@ settings:
     view_details: 更新详情
 shortcuts:
   danbooru:
+    autocomplete_close: 关闭标签补全弹窗并保留输入
+    autocomplete_page: 标签补全列表快速翻页（每次 5 项）
     close_tab: 关闭当前搜索标签页
     extra_search: 追加首个「额外输入」条件并搜索
     sort_score: 切换为「评分逆序」排序
@@ -641,7 +643,7 @@ shortcuts:
     cheatsheet: 打开 / 关闭快捷键速查
     tour_nav: 引导上一步 / 下一步 / 跳过
   group:
-    danbooru_grid: Danbooru 网格与标签页
+    danbooru_grid: Danbooru 搜索、网格与标签页
     global: 全局与新手引导
     viewer: 详情浮窗 Viewer（Danbooru & Pawchive）
   key:

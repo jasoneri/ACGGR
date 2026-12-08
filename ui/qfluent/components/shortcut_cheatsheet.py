@@ -81,6 +81,8 @@ def default_acggr_shortcut_sections() -> tuple[ShortcutSection, ...]:
                 ShortcutEntry(("Num 5",), qtTrId("shortcuts.danbooru.toggle_fav")),
                 ShortcutEntry(("Num 6",), qtTrId("shortcuts.danbooru.sort_score")),
                 ShortcutEntry((qtTrId("shortcuts.key.middle_click"),), qtTrId("shortcuts.danbooru.close_tab")),
+                ShortcutEntry(("PageUp", "PageDown"), qtTrId("shortcuts.danbooru.autocomplete_page")),
+                ShortcutEntry(("Esc",), qtTrId("shortcuts.danbooru.autocomplete_close")),
             ),
         ),
         ShortcutSection(
