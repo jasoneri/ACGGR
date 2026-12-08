@@ -302,3 +302,67 @@ def build_tip_line_stylesheet(palette: DanbooruUiPalette) -> str:
 def build_comfy_jobs_stylesheet(palette: DanbooruUiPalette) -> str:
     _ = palette
     return _render_qss_section("comfy_jobs")
+
+
+def is_danbooru_dark_theme() -> bool:
+    return _current_theme_name() == "dark"
+
+
+def build_challenge_pill_stylesheet(is_dark: bool | None = None) -> str:
+    dark = is_danbooru_dark_theme() if is_dark is None else bool(is_dark)
+    if dark:
+        bg = "rgba(248, 113, 113, 0.16)"
+        bg_hover = "rgba(248, 113, 113, 0.26)"
+        bg_pressed = "rgba(248, 113, 113, 0.34)"
+        border = "rgba(248, 113, 113, 0.46)"
+        border_hover = "rgba(252, 165, 165, 0.72)"
+        fg = "#fca5a5"
+    else:
+        bg = "rgba(220, 38, 38, 0.10)"
+        bg_hover = "rgba(220, 38, 38, 0.17)"
+        bg_pressed = "rgba(220, 38, 38, 0.24)"
+        border = "rgba(220, 38, 38, 0.38)"
+        border_hover = "rgba(185, 28, 28, 0.62)"
+        fg = "#b91c1c"
+    return (
+        "QPushButton#DanbooruChallengeStatusPill {"
+        f"  background-color: {bg};"
+        f"  color: {fg};"
+        f"  border: 1px solid {border};"
+        "  border-radius: 13px;"
+        "  padding: 0 11px 0 9px;"
+        "  min-height: 26px;"
+        "  max-height: 26px;"
+        "}"
+        "QPushButton#DanbooruChallengeStatusPill:hover {"
+        f"  background-color: {bg_hover};"
+        f"  border-color: {border_hover};"
+        "}"
+        "QPushButton#DanbooruChallengeStatusPill:pressed {"
+        f"  background-color: {bg_pressed};"
+        "  padding-top: 1px;"
+        "}"
+    )
+
+
+def build_related_tags_strip_stylesheet(palette: DanbooruUiPalette, is_dark: bool | None = None) -> str:
+    dark = is_danbooru_dark_theme() if is_dark is None else bool(is_dark)
+    bg = "rgba(28, 28, 31, 0.78)" if dark else "rgba(245, 245, 244, 0.90)"
+    border = palette.section_border
+    return (
+        "QFrame#DanbooruRelatedTagsStrip {"
+        f"  background: {bg};"
+        f"  border: 1px solid {border};"
+        "  border-radius: 12px;"
+        "}"
+        "QLabel#DanbooruRelatedTagsCaption {"
+        f"  color: {palette.muted_text};"
+        "  background: transparent;"
+        "  font-weight: 600;"
+        "}"
+        "QWidget#DanbooruRelatedTagsHost,"
+        "QAbstractScrollArea#DanbooruRelatedTagsScroll {"
+        "  background: transparent;"
+        "  border: none;"
+        "}"
+    )

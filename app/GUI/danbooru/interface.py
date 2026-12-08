@@ -30,7 +30,12 @@ from core.script.image.danbooru.models import DanbooruRuntimeConfig, DanbooruSea
 from core.script import folder_sub
 from core.sql import SqlRecorder
 
-from .challenge import DanbooruChallengeController
+from .challenge import (
+    DANBOORU_HTTPX_BLOCKED_STATUS,
+    DanbooruChallengeController,
+    DanbooruChallengeFailure,
+    DanbooruChallengeStatusPill,
+)
 from .core import DanbooruDownloadController, DanbooruSearchController, DanbooruTabState
 from .detail_preview import DetailPreviewController
 from app.GUI.log import script_logger
@@ -45,6 +50,7 @@ from .style import (
 from .tab import DanbooruTabWidget
 from .tag import (
     build_favorite_groups_state,
+    DanbooruTagCatalog,
     FavoriteTagTranslateController,
     DanbooruTagActionController,
 )
@@ -231,6 +237,7 @@ class DanbooruInterface(QFrame):
         self.search_controller = DanbooruSearchController(self)
         self.download_controller = DanbooruDownloadController(self)
         self.challenge_controller = DanbooruChallengeController(self)
+        self.tag_catalog = DanbooruTagCatalog()
         self.page_nav = PageNavController(self)
         self.favorite_translate = FavoriteTagTranslateController(self)
         self.tag_action_controller = DanbooruTagActionController(
@@ -353,10 +360,13 @@ class DanbooruInterface(QFrame):
         title_block_layout.setContentsMargins(16, 12, 16, 12)
         title_block_layout.setSpacing(16)
         self.title_label = SubtitleLabel("Danbooru", self)
+        self.challenge_status_pill = DanbooruChallengeStatusPill(self.title_block)
+        self.challenge_status_pill.clicked.connect(self._on_challenge_status_pill_clicked)
         self.tip_line = StrongBodyLabel("", self)
         self.tip_line.setTextFormat(Qt.RichText)
         self.tip_line.setObjectName("DanbooruTipLine")
         title_block_layout.addWidget(self.title_label)
+        title_block_layout.addWidget(self.challenge_status_pill, 0, Qt.AlignVCenter)
         title_block_layout.addWidget(self.tip_line, 1)
         zoomBtnGroup = QVBoxLayout()
         zoomBtnGroup.setContentsMargins(2,0,2,0)
@@ -576,6 +586,7 @@ class DanbooruInterface(QFrame):
         palette = DanbooruUiPalette.current()
         self.setStyleSheet(build_interface_stylesheet(palette))
         self.title_label.setStyleSheet(build_title_label_stylesheet(palette))
+        self.challenge_status_pill.apply_theme()
         self.tip_line.setStyleSheet(build_tip_line_stylesheet(palette))
         self.tab_bar.setTabShadowEnabled(False)
         selected_color = qcolor_from_css(palette.pivot_selected)
@@ -682,6 +693,7 @@ class DanbooruInterface(QFrame):
             self.counter = 0
             self.tips: dict[str, tuple[str, str]] = {}
             self.httpx_status: dict[str, str] = {}
+            self.challenge_failures: dict[str, DanbooruChallengeFailure] = {}
             self.activation_order: list[str] = []
             self._zoom_sync_generation = 0
             self._last_middle_click_at = 0.0
@@ -951,6 +963,8 @@ class DanbooruInterface(QFrame):
             self.interface.tab_states.pop(tab_id, None)
             self.tips.pop(tab_id, None)
             self.httpx_status.pop(tab_id, None)
+            self.challenge_failures.pop(tab_id, None)
+            self.interface.challenge_controller.forget_tab(tab_id)
             self.drop_activation(tab_id)
             self.interface.zoom_mgr.forget(tab_id)
             if tab_id in self._bg_pin_queue:
@@ -1127,16 +1141,43 @@ class DanbooruInterface(QFrame):
             return widget.objectName() if widget is not None else None
 
         def set_tip(self, tab_id: str, text: str, cls: str = DEFAULT_TAB_STATUS_CLASS):
+            self.challenge_failures.pop(tab_id, None)
             self.tips[tab_id] = (text, cls or DEFAULT_TAB_STATUS_CLASS)
             if self.active_tab_id() == tab_id:
-                self.interface.tip_line.setText(_format_tip_rich_text(*self.tips[tab_id]))
+                self.sync_tip_line(tab_id)
 
         def set_httpx_status(self, tab_id: str, status: str, cls: str = DEFAULT_TAB_STATUS_CLASS):
             self.httpx_status[tab_id] = str(status or "")
             self.set_tip(tab_id, self.httpx_status[tab_id], cls=cls)
 
+        def set_challenge_failure(self, tab_id: str, failure: DanbooruChallengeFailure):
+            self.challenge_failures[tab_id] = failure
+            self.httpx_status[tab_id] = DANBOORU_HTTPX_BLOCKED_STATUS
+            self.tips[tab_id] = (DANBOORU_HTTPX_BLOCKED_STATUS, "theme-err")
+            if self.active_tab_id() == tab_id:
+                self.sync_tip_line(tab_id)
+
+        def clear_challenge_failure(self, tab_id: str):
+            had_failure = self.challenge_failures.pop(tab_id, None) is not None
+            if had_failure and self.active_tab_id() == tab_id:
+                self.interface.challenge_controller.close_blocked_tip()
+                self.sync_tip_line(tab_id)
+
+        def challenge_failure(self, tab_id: t.Optional[str]) -> t.Optional[DanbooruChallengeFailure]:
+            if not tab_id:
+                return None
+            return self.challenge_failures.get(tab_id)
+
         def sync_tip_line(self, tab_id: t.Optional[str] = None):
             effective_tab_id = tab_id or self.active_tab_id()
+            failure = self.challenge_failures.get(effective_tab_id) if effective_tab_id else None
+            if failure is not None:
+                self.interface.challenge_status_pill.setText(DANBOORU_HTTPX_BLOCKED_STATUS)
+                self.interface.challenge_status_pill.show()
+                self.interface.tip_line.setText("")
+                return
+            self.interface.challenge_status_pill.hide()
+            self.interface.challenge_controller.close_blocked_tip()
             text, cls = self.tips.get(effective_tab_id, (default_tab_status_text(), DEFAULT_TAB_STATUS_CLASS))
             self.interface.tip_line.setText(_format_tip_rich_text(text, cls))
 
@@ -1278,11 +1319,25 @@ class DanbooruInterface(QFrame):
         danbooru_cfg.fav.save_payload(groups_state.to_payload())
         self._favorites_state_cache = groups_state
 
+    def _on_challenge_status_pill_clicked(self):
+        tab_id = self.tab_mgr.active_tab_id()
+        if not tab_id:
+            return
+        self.challenge_controller.toggle_blocked_tip(tab_id, self.challenge_status_pill)
+
     def _refresh_completer(self, tab: DanbooruTabWidget):
         history = danbooru_cfg.get_history()
         favorites_state = self._favorite_groups_state()
         favorites = sorted(favorites_state.all_terms() - set(history))
-        tab.update_completer(history + favorites)
+        combined_terms = history + favorites
+        self.tag_catalog.sync_user_data(
+            terms=combined_terms,
+            translate_map=danbooru_cfg.get_translate_map(),
+            favorite_groups=favorites_state.to_payload(),
+            group_sections=danbooru_cfg.get_tag_export_fav_group_sections(),
+        )
+        tab.update_completer(combined_terms)
+        tab.refresh_related_tags()
 
     def _refresh_favorites_tab(self, tab: DanbooruTabWidget):
         # Keep FluentMonkeyPatch.rbutton_menu_lineEdit path; only rebuild when needed.

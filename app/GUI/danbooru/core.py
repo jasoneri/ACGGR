@@ -836,6 +836,8 @@ class DanbooruSearchController:
         tab = self.interface.tabs.get(tab_id)
         if tab is None:
             return
+        if result.has_matches:
+            tab.tag_catalog.ingest_candidates(result.matches)
         if result.is_single_match:
             self._search_converted_candidate(tab_id, result.matches[0])
             return

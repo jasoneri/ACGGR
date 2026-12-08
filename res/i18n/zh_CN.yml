@@ -741,3 +741,19 @@ pawchive_ux:
     new_posts_only: 仅看有新帖
     sort_updated: 按最近更新排序
     unread_summary: '{count} 位有新帖'
+
+# danbooru-ux
+danbooru_ux:
+  challenge:
+    blocked_hint: 可直接原地重测 httpx，或重新打开内置过盾页获取最新会话。
+    blocked_title: Danbooru 过盾校验未通过
+    pill_tooltip: 点击查看过盾失败原因并一键重试
+    reason_antibot_blocked: 请求仍被反爬/Cloudflare 拦截：请确认本地代理出口与内置浏览器一致，或重新完成过盾。
+    reason_httpx_error: 'httpx 校验失败：{detail}'
+    reason_httpx_timeout: httpx 校验超时：已获取浏览器会话，但本地网络在 20 秒内未收到响应。
+    reason_missing_clearance: 未拿到 clearance cookie：内置浏览器尚未完全跳回站点首页，请保持页面加载完成后重试。
+    reopen_browser: 再次打开过盾页
+    reverify_httpx: 重新校验 httpx
+  tag:
+    hide_related_tags: 收起相关标签
+    related_tags: 相关 Tag

@@ -741,3 +741,19 @@ pawchive_ux:
     new_posts_only: New posts only
     sort_updated: Recently updated
     unread_summary: '{count} with new posts'
+
+# danbooru-ux
+danbooru_ux:
+  challenge:
+    blocked_hint: Re-verify httpx in place or open the challenge browser again to refresh the session.
+    blocked_title: Danbooru verification blocked
+    pill_tooltip: Click to view the block reason and retry actions
+    reason_antibot_blocked: Request still blocked by anti-bot / Cloudflare. Check that local proxy matches the embedded browser, or complete the challenge again.
+    reason_httpx_error: 'httpx verification failed: {detail}'
+    reason_httpx_timeout: httpx verification timed out. The browser session was captured, but no response arrived within 20 seconds.
+    reason_missing_clearance: Missing clearance cookie. The embedded browser did not finish redirecting back to Danbooru before closing.
+    reopen_browser: Open challenge again
+    reverify_httpx: Re-verify httpx
+  tag:
+    hide_related_tags: Hide related tags
+    related_tags: Related Tags

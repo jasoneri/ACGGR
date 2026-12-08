@@ -21,7 +21,19 @@ from core.script.image.danbooru.models import DanbooruAutocompleteCandidate, Dan
 from .card import DanbooruCardWidget
 from .core import DanbooruTabSelectionController, DanbooruTabState, delete_flow_item as _delete_flow_item, post_hidden_from_grid
 from .page_separator import DanbooruPageFlowLayout, DanbooruPageSeparator
-from .tag import build_favorite_groups_state
+from .tag import (
+    DanbooruCompleterItemDelegate,
+    DanbooruCompleterMenu,
+    DanbooruRelatedTagsStrip,
+    DanbooruTagCatalog,
+    DanbooruTagSearchLineEdit,
+    ROLE_CATEGORY,
+    ROLE_COUNT_TEXT,
+    ROLE_ORIGIN,
+    TagSuggestion,
+    apply_completion_token,
+    build_favorite_groups_state,
+)
 from .style import DanbooruCardMetrics, DanbooruUiPalette, DEFAULT_CARD_METRICS, build_tab_stylesheet
 
 
@@ -88,6 +100,11 @@ class DanbooruTabWidget(QFrame):
         self._completer_model: t.Optional[QStandardItemModel] = None
         self._completer: t.Optional[QCompleter] = None
         self._completer_return_filter: t.Optional[_DanbooruCompleterReturnFilter] = None
+        self.tag_catalog: DanbooruTagCatalog = getattr(self.interface, "tag_catalog", None) or DanbooruTagCatalog()
+        self._related_tags_timer = QtCore.QTimer(self)
+        self._related_tags_timer.setSingleShot(True)
+        self._related_tags_timer.setInterval(80)
+        self._related_tags_timer.timeout.connect(self.refresh_related_tags)
         self._favorites_dirty = False
         self._downloads_dirty: set[str] = set()
         self.zoom_mgr = self._InnerZoomMgr(self)
@@ -212,7 +229,8 @@ class DanbooruTabWidget(QFrame):
         self.extraSearchBtn = TransparentToolButton(FIF.ADD, self)
         self.extraSearchBtn.setVisible(False)
         self.extraSearchBtn.clicked.connect(self._on_extra_search_clicked)
-        self.search_edit = SearchLineEdit(self)
+        self.search_edit = DanbooruTagSearchLineEdit(self)
+        self.search_edit.set_suggestions_provider(self._search_completer_suggestions)
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.setPlaceholderText(qtTrId("danbooru.search.placeholder"))
         self.search_edit.setMinimumHeight(38)
@@ -221,6 +239,7 @@ class DanbooruTabWidget(QFrame):
         self.search_edit.searchButton.clicked.connect(self._submit_empty_search_if_needed)
         self.search_edit.textChanged.connect(self._sync_extra_search_btn_visibility)
         self.search_edit.textChanged.connect(self.sync_favorite_button_state)
+        self.search_edit.textChanged.connect(self._schedule_related_tags_refresh)
         self.set_search_menu()
         self.favorite_btn = TransparentToggleToolButton(FIF.HEART, self)
         self.favorite_btn.setFixedSize(38, 38)
@@ -244,6 +263,10 @@ class DanbooruTabWidget(QFrame):
         search_row.addWidget(query_frame, 1)
 
         self.main_layout.addLayout(search_row)
+
+        self.related_tags_strip = DanbooruRelatedTagsStrip(self)
+        self.related_tags_strip.tag_selected.connect(self._on_related_tag_clicked)
+        self.main_layout.addWidget(self.related_tags_strip)
 
         self.scroll_area = ScrollArea(self)
         self.scroll_area.setObjectName("DanbooruGridScrollArea")
@@ -356,16 +379,33 @@ class DanbooruTabWidget(QFrame):
         self, candidates: list[DanbooruAutocompleteCandidate],
         on_selected: t.Callable[[DanbooruAutocompleteCandidate], None],
     ):
+        self.tag_catalog.ingest_candidates(candidates)
         menu = RoundMenu(parent=self.search_edit)
         if not candidates:
             empty_action = Action(text=qtTrId("danbooru.tab.completion_empty"))
             empty_action.setEnabled(False)
             menu.addAction(empty_action)
         else:
+            menu.view.setItemDelegate(
+                DanbooruCompleterItemDelegate(menu.view, category_resolver=self.tag_catalog.category_of)
+            )
+            menu.setItemHeight(34)
             for candidate in candidates:
-                menu.addAction(
-                    Action(text=candidate.menu_text,
-                        triggered=lambda _=False, current=candidate: on_selected(current),))
+                label = candidate.antecedent or candidate.proper_name or candidate.value
+                if label.casefold() != candidate.value.casefold():
+                    label = f"{label} -> {candidate.value}"
+                action = Action(
+                    text=label,
+                    triggered=lambda _=False, current=candidate: on_selected(current),
+                )
+                menu.addAction(action)
+                list_item = menu.view.item(menu.view.count() - 1)
+                if list_item is not None:
+                    list_item.setData(ROLE_ORIGIN, candidate.value)
+                    if candidate.category is not None:
+                        list_item.setData(ROLE_CATEGORY, int(candidate.category))
+                    if candidate.post_count_text:
+                        list_item.setData(ROLE_COUNT_TEXT, candidate.post_count_text)
         menu.exec(self.search_edit.mapToGlobal(self.search_edit.rect().bottomLeft()))
 
     @property
@@ -379,6 +419,7 @@ class DanbooruTabWidget(QFrame):
             selection_border=palette.selection_border,
             selection_background=palette.preview_hover,
         )
+        self.related_tags_strip.apply_theme()
         for card in self.card_widgets.values():
             card.apply_theme()
         for separator in self.page_separators:
@@ -393,6 +434,7 @@ class DanbooruTabWidget(QFrame):
                 self.sort_box.blockSignals(False)
                 break
         self.sync_favorite_button_state()
+        self.refresh_related_tags()
 
     def _on_sort_changed(self):
         _, value = self.SORT_OPTIONS[self.sort_box.currentIndex()]
@@ -489,14 +531,55 @@ class DanbooruTabWidget(QFrame):
                 return tail
         return canonical
 
+    def _schedule_related_tags_refresh(self, *_args):
+        self._related_tags_timer.start()
+
+    def refresh_related_tags(self):
+        query = DanbooruSearchQuery.normalize(self.search_edit.text() or self.state.query)
+        if not query:
+            self.related_tags_strip.set_related_tags([], anchor_key="")
+            return
+        related = self.tag_catalog.related_tags_for(
+            query,
+            posts=self.state.result_list,
+            limit=10,
+        )
+        self.related_tags_strip.set_related_tags(related, anchor_key=query)
+
+    def _on_related_tag_clicked(self, tag: str):
+        canonical_tag = danbooru_cfg.canonicalize_term(tag)
+        if not canonical_tag:
+            return
+        current = DanbooruSearchQuery.normalize(self.search_edit.text())
+        tokens = current.split() if current else []
+        if canonical_tag not in tokens:
+            tokens.append(canonical_tag)
+        combined = " ".join(tokens)
+        self._set_search_edit_value(combined)
+        self.request_search.emit(combined)
+
+    def _search_completer_suggestions(self, raw_text: str) -> list[TagSuggestion]:
+        suggestions = self.tag_catalog.search(raw_text, limit=15)
+        for suggestion in suggestions:
+            self._completer_origin_by_label[suggestion.display_label] = suggestion.tag
+        return suggestions
+
+    def _on_completer_origin_activated(self, origin: str):
+        if not origin:
+            return
+        self.sync_favorite_button_state()
+        self.refresh_related_tags()
+
     def _on_completer_label_activated(self, label: str):
         origin = self.resolve_completer_origin(label)
         if not origin:
             return
-        if self.search_edit.text() != origin:
-            self.search_edit.setText(origin)
-        self.search_edit.setCursorPosition(len(origin))
+        applied = apply_completion_token(self.search_edit.text(), origin)
+        if self.search_edit.text() != applied:
+            self.search_edit.setText(applied)
+        self.search_edit.setCursorPosition(len(applied))
         self.sync_favorite_button_state()
+        self.refresh_related_tags()
 
     def update_completer(self, terms: list[str]):
         """Build completer from origin tags; popup shows display names, selection writes origin.
@@ -512,6 +595,11 @@ class DanbooruTabWidget(QFrame):
             seen.add(origin)
             ordered_origins.append(origin)
 
+        self.tag_catalog.sync_user_data(
+            terms=ordered_origins,
+            translate_map=danbooru_cfg.get_translate_map(),
+        )
+
         label_to_origin: dict[str, str] = {}
         rows: list[QStandardItem] = []
         for origin in ordered_origins:
@@ -523,6 +611,11 @@ class DanbooruTabWidget(QFrame):
                 label = self._normalize_completer_label(f"{label} · {origin}")
             item = QStandardItem(label)
             item.setData(origin, Qt.UserRole)
+            item.setData(origin, ROLE_ORIGIN)
+            item.setData(self.tag_catalog.category_of(origin), ROLE_CATEGORY)
+            entry = self.tag_catalog.entry_of(origin)
+            if entry is not None and entry.post_count > 0:
+                item.setData(TagSuggestion(origin, entry.category, entry.post_count, label).count_text, ROLE_COUNT_TEXT)
             rows.append(item)
             label_to_origin[label] = origin
 
@@ -553,20 +646,23 @@ class DanbooruTabWidget(QFrame):
             completer = self._completer
 
         menu = getattr(self.search_edit, "_completerMenu", None)
-        if menu is None:
-            menu = CompleterMenu(self.search_edit)
+        if not isinstance(menu, DanbooruCompleterMenu):
+            menu = DanbooruCompleterMenu(self.search_edit, category_resolver=self.tag_catalog.category_of)
             self.search_edit.setCompleterMenu(menu)
         self._configure_completer_menu(menu)
         return completer
 
     def _configure_completer_menu(self, menu: CompleterMenu):
-        if self._completer_return_filter is None:
+        if not isinstance(menu, DanbooruCompleterMenu) and self._completer_return_filter is None:
             self._completer_return_filter = _DanbooruCompleterReturnFilter(menu)
             menu.installEventFilter(self._completer_return_filter)
         if getattr(menu, "_cgs_origin_activated_bound", None) is self:
             return
-        # CompleterMenu inserts labels; rewrite them to origin search keys.
-        menu.activated.connect(self._on_completer_label_activated)
+        if isinstance(menu, DanbooruCompleterMenu):
+            menu.suggestionActivated.connect(self._on_completer_origin_activated)
+        else:
+            # CompleterMenu inserts labels; rewrite them to origin search keys.
+            menu.activated.connect(self._on_completer_label_activated)
         menu._cgs_origin_activated_bound = self  # type: ignore[attr-defined]
 
     def completer_labels(self) -> list[str]:
@@ -579,15 +675,19 @@ class DanbooruTabWidget(QFrame):
         completer = self.search_edit.completer()
         if completer is None:
             return
-        completer.setCompletionPrefix(prefix)
         menu = getattr(self.search_edit, "_completerMenu", None)
-        if menu is None:
-            self.search_edit.setCompleterMenu(CompleterMenu(self.search_edit))
-            menu = self.search_edit._completerMenu
+        if not isinstance(menu, DanbooruCompleterMenu):
+            menu = DanbooruCompleterMenu(self.search_edit, category_resolver=self.tag_catalog.category_of)
+            self.search_edit.setCompleterMenu(menu)
         self._configure_completer_menu(menu)
-        changed = menu.setCompletion(completer.completionModel(), completer.completionColumn())
-        menu.setMaxVisibleItems(max(completer.maxVisibleItems(),10))
-        if changed:
+        if prefix:
+            suggestions = self._search_completer_suggestions(prefix)
+            changed = menu.set_suggestions(suggestions)
+        else:
+            completer.setCompletionPrefix("")
+            changed = menu.setCompletion(completer.completionModel(), completer.completionColumn())
+        menu.setMaxVisibleItems(max(completer.maxVisibleItems(), 10))
+        if changed or (menu.items and not menu.isVisible()):
             self.search_edit.setFocus()
             menu.popup()
 
@@ -751,6 +851,8 @@ class DanbooruTabWidget(QFrame):
             )
         )
         self.state.result_list.extend(posts)
+        self.tag_catalog.ingest_posts(posts)
+        self.refresh_related_tags()
         self.selection_controller.sync_selection_count()
         self._sync_separator_visibility()
         self._refresh_grid_layout()
