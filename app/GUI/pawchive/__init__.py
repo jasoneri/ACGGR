@@ -1941,14 +1941,16 @@ class PawchiveInterface(QFrame):
             creator_id=creator_id,
         )
         tab._author_updated = max(int(getattr(tab, "_author_updated", 0) or 0), author_updated)
-        if creator_id:
-            self._creator_updates.mark_viewed(
+        store = getattr(self, "_creator_updates", None)
+        if creator_id and store is not None:
+            store.mark_viewed(
                 service,
                 creator_id,
                 updated=author_updated,
             )
-            if self.table_window is not None:
-                self.table_window.on_creator_viewed()
+            table_win = getattr(self, "table_window", None)
+            if table_win is not None:
+                table_win.on_creator_viewed()
         if not getattr(tab, "_host_hooked", False):
             tab._host_hooked = True
             rules, error = _parse_pawchive_filter_rules(
@@ -2422,17 +2424,20 @@ class PawchiveInterface(QFrame):
             offset=offset_loaded,
         )
         if offset_loaded == 0:
-            latest_pid, latest_ts = extract_latest_post_info(posts)
-            effective_updated = max(int(getattr(tab, "_author_updated", 0) or 0), latest_ts)
-            if latest_pid or effective_updated > 0:
-                self._creator_updates.mark_viewed(
-                    tab.service,
-                    tab.creator_id,
-                    post_id=latest_pid,
-                    updated=effective_updated,
-                )
-                if self.table_window is not None:
-                    self.table_window.on_creator_viewed()
+            store = getattr(self, "_creator_updates", None)
+            if store is not None:
+                latest_pid, latest_ts = extract_latest_post_info(posts)
+                effective_updated = max(int(getattr(tab, "_author_updated", 0) or 0), latest_ts)
+                if latest_pid or effective_updated > 0:
+                    store.mark_viewed(
+                        tab.service,
+                        tab.creator_id,
+                        post_id=latest_pid,
+                        updated=effective_updated,
+                    )
+                    table_win = getattr(self, "table_window", None)
+                    if table_win is not None:
+                        table_win.on_creator_viewed()
         tab.grid.set_loading(False)
         # 顶栏计数/页码在 append_page 里已同步；这里再收一次错误态，避免旧错误压在
         # 新内容上（用户现场："切回 tab 还显示连不上站点"）。
