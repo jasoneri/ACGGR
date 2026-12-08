@@ -207,7 +207,6 @@ class DanbooruCompleterMenu(CompleterMenu):
             if raw_cat is None and self._category_resolver is not None:
                 raw_cat = self._category_resolver(origin)
             category = int(raw_cat) if raw_cat is not None else CATEGORY_GENERAL
-            raw_count = model.data(idx, ROLE_COUNT_TEXT)
             items.append(label)
             self.indexes.append(idx)
             suggestions.append(
@@ -218,9 +217,6 @@ class DanbooruCompleterMenu(CompleterMenu):
                     display_label=label,
                 )
             )
-            if raw_count:
-                # Preserve pre-formatted count text after adding below.
-                pass
 
         changed = self.set_suggestions(suggestions)
         # Restore any explicit pre-formatted count texts from the model.

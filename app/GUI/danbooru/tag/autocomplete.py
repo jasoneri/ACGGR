@@ -327,6 +327,7 @@ class DanbooruTagCatalog:
     def __init__(self, *, include_seed: bool = True):
         self._entries: dict[str, TagEntry] = {}
         self._cooccurrence: dict[str, Counter[str]] = {}
+        self._ingested_post_keys: set[tuple[int, str]] = set()
         self._favorite_group_siblings: dict[str, list[str]] = {}
         self._user_terms_order: list[str] = []
         if include_seed:
@@ -481,8 +482,21 @@ class DanbooruTagCatalog:
                 aliases=aliases,
             )
 
-    def ingest_posts(self, posts: t.Sequence[DanbooruPost]) -> None:
-        """Learn exact tag categories and co-occurrence edges from loaded Danbooru posts."""
+    @staticmethod
+    def _post_dedupe_key(post: DanbooruPost) -> tuple[int, str]:
+        post_id = int(getattr(post, "post_id", 0) or 0)
+        md5 = str(getattr(post, "md5", "") or "").strip()
+        if post_id > 0 or md5:
+            return (post_id, md5)
+        return (0, f"obj:{id(post)}")
+
+    def ingest_posts(self, posts: t.Sequence[DanbooruPost]) -> int:
+        """Learn exact tag categories and co-occurrence edges from loaded Danbooru posts.
+
+        Idempotent: each post is ingested at most once (deduped by ``(post_id, md5)``),
+        so repeated ``related_tags_for(..., posts=...)`` calls stay O(1) per already-seen
+        post and never inflate co-occurrence counters.
+        """
         group_fields = (
             ("tag_string_character", CATEGORY_CHARACTER),
             ("tag_string_artist", CATEGORY_ARTIST),
@@ -490,7 +504,13 @@ class DanbooruTagCatalog:
             ("tag_string_general", CATEGORY_GENERAL),
             ("tag_string_meta", CATEGORY_META),
         )
+        ingested_now = 0
         for post in posts or ():
+            key = self._post_dedupe_key(post)
+            if key in self._ingested_post_keys:
+                continue
+            self._ingested_post_keys.add(key)
+            ingested_now += 1
             post_tags: list[str] = []
             for attr, cat in group_fields:
                 raw_tags = str(getattr(post, attr, "") or "")
@@ -508,6 +528,7 @@ class DanbooruTagCatalog:
                 for jdx, dst in enumerate(focus_tags):
                     if idx != jdx:
                         bucket[dst] += 1
+        return ingested_now
 
     def category_of(self, tag: str) -> int:
         entry = self._entries.get(" ".join(str(tag or "").split()).casefold())
