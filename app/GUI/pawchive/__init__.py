@@ -18,10 +18,10 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import (
     Qt, QEvent, QSize, QUrl, Signal, QObject, QRect, QRectF, QAbstractTableModel, QModelIndex, QRunnable,
-    QPropertyAnimation, QEasingCurve, QThreadPool, QTimer, qtTrId,
+    QPropertyAnimation, QEasingCurve, QSignalBlocker, QThreadPool, QTimer, qtTrId,
 )
 from ui.core.timer import safe_single_shot
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QIcon, QPainter, QPainterPath, QPixmap
 from qfluentwidgets import (
     Action,
     BodyLabel,
@@ -30,6 +30,7 @@ from qfluentwidgets import (
     FluentIcon as FIF,
     HyperlinkButton,
     IndeterminateProgressBar,
+    IndeterminateProgressRing,
     InfoBar,
     InfoBarPosition,
     PillPushButton,
@@ -51,6 +52,7 @@ from qfluentwidgets import (
     TransparentToolButton,
     getFont,
     isDarkTheme,
+    themeColor,
 )
 
 from deploy import curr_os
@@ -67,13 +69,19 @@ from ui.qfluent.components.accent_tabs import AccentTabBar, TAB_STRIP_QSS_PATH, 
 from ui.core.theme.qss_template import read_templated_qss_tokens
 from ui.async_task import AsyncTaskManager, TaskConfig
 from app.GUI.pawchive.avatar import AvatarCache, close_client, fetch_avatar_bytes, is_jpeg, to_avatar_jpeg
+from app.GUI.pawchive.creator_updates import CreatorUpdateStore, extract_latest_post_info
 from app.GUI.pawchive.env_probe import (
+    ENV_STATE_BUSY,
+    ENV_STATE_DOWN,
+    ENV_STATE_READY,
+    ENV_STATE_UNKNOWN,
     EnvProber,
     KIND_ARIA2,
     KIND_REDIS,
     PROBE_TIMEOUT_MS,
     probe_aria2,
     probe_redis,
+    resolve_timeout_state,
 )
 from app.GUI.pawchive.tabs import PawchivePageNav, PawchiveTabsBar, _tr_or
 from app.GUI.pawchive.filter_help import FilterHelpBrowser
@@ -422,14 +430,25 @@ class VirtualPawchiveTableModel(QAbstractTableModel):
     #: 内部：worker → 主线程（跨线程自动排队）。
     _query_done = Signal(int, str, object)
     row_count_changed = Signal(int)
+    unread_favorites_count_changed = Signal(int)
+    sort_changed = Signal(str, bool)
 
-    def __init__(self, authors_db: PawchiveAuthorsDb):
+    def __init__(
+        self,
+        authors_db: PawchiveAuthorsDb,
+        *,
+        unread_checker: t.Callable[[PawchiveAuthor], bool] | None = None,
+    ):
         super().__init__()
         self.authors_db = authors_db
+        self._unread_checker = unread_checker
         self.headers = [qtTrId("pawchive.table.column.author"), qtTrId("pawchive.table.column.platform"), qtTrId("pawchive.table.column.updated"), qtTrId("pawchive.table.column.favorites")]
         self.favorite_headers = [qtTrId("pawchive.table.column.avatar"), qtTrId("pawchive.table.column.author"), qtTrId("pawchive.table.column.platform"), qtTrId("pawchive.table.column.updated"), qtTrId("pawchive.table.column.favorites")]
         self.current_row_author = None
         self.favorites_only_mode = False
+        self._unread_only = False
+        self._all_favorite_ids: tuple[str, ...] | None = None
+        self._unread_favorites_count = 0
         self._query = AuthorQuery()
         self._row_count = 0
         self._window_offset = 0
@@ -502,6 +521,12 @@ class VirtualPawchiveTableModel(QAbstractTableModel):
             return
         sort_column = _PAWCHIVE_SORT_COLUMNS[logical_column]
         sort_desc = order == Qt.DescendingOrder
+        self.set_sort_order(sort_column, sort_desc)
+
+    def set_sort_order(self, sort_column: str, sort_desc: bool) -> None:
+        if sort_column not in _PAWCHIVE_SORT_COLUMNS:
+            return
+        sort_desc = bool(sort_desc)
         if self._query.sort_column == sort_column and self._query.sort_desc == sort_desc:
             return
         self._query = AuthorQuery(
@@ -511,7 +536,24 @@ class VirtualPawchiveTableModel(QAbstractTableModel):
             sort_column=sort_column,
             sort_desc=sort_desc,
         )
+        self.sort_changed.emit(sort_column, sort_desc)
         self._reload_count(reset_window=True)
+
+    @property
+    def unread_only(self) -> bool:
+        return self._unread_only
+
+    @property
+    def unread_favorites_count(self) -> int:
+        return self._unread_favorites_count
+
+    def set_unread_only(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled == self._unread_only:
+            return
+        self._unread_only = enabled
+        if self.favorites_only_mode:
+            self._reload_count(reset_window=True)
 
     def apply_filter(self, filter_text: str):
         text = (filter_text or "").strip()
@@ -562,9 +604,12 @@ class VirtualPawchiveTableModel(QAbstractTableModel):
             return None
         return self._window_authors[window_index]
 
-    def show_favorites_only(self, favorite_ids):
+    def show_favorites_only(self, favorite_ids, *, unread_only: bool | None = None):
         favorite_tuple = tuple(str(item) for item in favorite_ids)
         self.favorites_only_mode = True
+        self._all_favorite_ids = favorite_tuple
+        if unread_only is not None:
+            self._unread_only = bool(unread_only)
         self._query = AuthorQuery(
             text=self._query.text,
             service=self._query.service,
@@ -576,6 +621,8 @@ class VirtualPawchiveTableModel(QAbstractTableModel):
 
     def show_all_authors(self):
         self.favorites_only_mode = False
+        self._all_favorite_ids = None
+        self._unread_favorites_count = 0
         self._query = AuthorQuery(
             text=self._query.text,
             service=self._query.service,
@@ -584,6 +631,20 @@ class VirtualPawchiveTableModel(QAbstractTableModel):
             sort_desc=self._query.sort_desc,
         )
         self._reload_count(reset_window=True)
+
+    def refresh_unread_summary(self) -> None:
+        """Recompute unread favorites count in worker thread without resetting the view."""
+        if not self.favorites_only_mode or self._all_favorite_ids is None or self._unread_checker is None:
+            return
+        generation = self._generation
+        all_fav_ids = self._all_favorite_ids
+        checker = self._unread_checker
+
+        def _count_unread():
+            fav_authors = self.authors_db.fetch_by_ids(all_fav_ids)
+            return sum(1 for a in fav_authors if checker(a))
+
+        self._pool.start(_TableQueryTask(self, generation, "unread_count", _count_unread))
 
     def _reload_count(self, *, reset_window: bool = False):
         """换查询：先清空（立刻可见的"重算中"），count 在 worker 里跑。
@@ -601,11 +662,27 @@ class VirtualPawchiveTableModel(QAbstractTableModel):
         self._row_count = 0
         self.endResetModel()
         query = self._query
-        self._pool.start(
-            _TableQueryTask(
-                self, generation, "count", lambda q=query: self.authors_db.count(q)
-            )
-        )
+        favorites_mode = self.favorites_only_mode
+        all_fav_ids = self._all_favorite_ids
+        unread_only = self._unread_only
+        checker = self._unread_checker
+
+        def _run_count():
+            if favorites_mode and all_fav_ids is not None and checker is not None:
+                fav_authors = self.authors_db.fetch_by_ids(all_fav_ids)
+                unread_ids = tuple(a.id for a in fav_authors if checker(a))
+                effective_ids = unread_ids if unread_only else all_fav_ids
+                effective_query = AuthorQuery(
+                    text=query.text,
+                    service=query.service,
+                    favorite_ids=effective_ids,
+                    sort_column=query.sort_column,
+                    sort_desc=query.sort_desc,
+                )
+                return (self.authors_db.count(effective_query), effective_ids, len(unread_ids))
+            return (self.authors_db.count(query), None, 0)
+
+        self._pool.start(_TableQueryTask(self, generation, "count", _run_count))
 
     def _schedule_window(self, focus_row: int):
         """登记取窗（幂等）：同一窗在飞时不重复排队。"""
@@ -641,8 +718,25 @@ class VirtualPawchiveTableModel(QAbstractTableModel):
     def _on_query_done(self, generation: int, kind: str, result):
         if generation != self._generation:
             return  # 过期代次：用户已经改了过滤/排序，旧结果不许覆盖
+        if kind == "unread_count":
+            unread_total = int(result or 0)
+            self._unread_favorites_count = unread_total
+            self.unread_favorites_count_changed.emit(unread_total)
+            return
         if kind == "count":
-            count = int(result or 0)
+            if isinstance(result, tuple) and len(result) == 3:
+                count, effective_fav_ids, unread_total = int(result[0] or 0), result[1], int(result[2] or 0)
+            else:
+                count, effective_fav_ids, unread_total = int(result or 0), None, 0
+            if self.favorites_only_mode and effective_fav_ids is not None:
+                self._query = AuthorQuery(
+                    text=self._query.text,
+                    service=self._query.service,
+                    favorite_ids=tuple(effective_fav_ids),
+                    sort_column=self._query.sort_column,
+                    sort_desc=self._query.sort_desc,
+                )
+            self._unread_favorites_count = unread_total if self.favorites_only_mode else 0
             self.beginResetModel()
             self._row_count = count
             self._window_offset = 0
@@ -650,6 +744,8 @@ class VirtualPawchiveTableModel(QAbstractTableModel):
             self._window_pending = None
             self.endResetModel()
             self.row_count_changed.emit(count)
+            if self.favorites_only_mode:
+                self.unread_favorites_count_changed.emit(self._unread_favorites_count)
             return
         self._window_pending = None
         payload = result or ()
@@ -707,19 +803,53 @@ class _ServiceChipGroup(QWidget):
 
 
 class _PawchiveAvatarDelegate(TableItemDelegate):
-    """Paint circular creator avatars directly inside table cells without index widgets."""
+    """Paint circular creator avatars and subtle unread indicators inside favorites table cells."""
 
     def __init__(self, table: TableView, owner: "PawchiveTableView"):
         super().__init__(table)
         self._owner = owner
 
+    @staticmethod
+    def _new_badge_text() -> str:
+        text = qtTrId("pawchive_ux.favorites.new_badge")
+        return "NEW" if text == "pawchive_ux.favorites.new_badge" else text
+
+    def _new_badge_width(self) -> int:
+        font = getFont(10)
+        font.setBold(True)
+        fm = QFontMetrics(font)
+        return max(26, fm.horizontalAdvance(self._new_badge_text()) + 12)
+
+    def initStyleOption(self, option, index: QModelIndex):
+        super().initStyleOption(option, index)
+        if not self._owner.virtual_model.favorites_only_mode or index.column() != 1:
+            return
+        author = self._owner.virtual_model.get_author_at_row(index.row())
+        if author is None or not self._owner.is_author_unread(author):
+            return
+        reserve = self._new_badge_width() + 24
+        avail = option.rect.width() - reserve
+        if avail > 20 and option.text:
+            fm = QFontMetrics(option.font)
+            option.text = fm.elidedText(option.text, Qt.TextElideMode.ElideRight, avail)
+
     def paint(self, painter: QPainter, option, index: QModelIndex):
         super().paint(painter, option, index)
-        if not self._owner.virtual_model.favorites_only_mode or index.column() != 0:
+        if not self._owner.virtual_model.favorites_only_mode:
+            return
+        col = index.column()
+        if col not in (0, 1):
             return
         author = self._owner.virtual_model.get_author_at_row(index.row())
         if author is None:
             return
+        unread = self._owner.is_author_unread(author)
+        if col == 0:
+            self._paint_avatar(painter, option, author, unread=unread)
+        elif col == 1 and unread:
+            self._paint_new_badge(painter, option)
+
+    def _paint_avatar(self, painter: QPainter, option, author: PawchiveAuthor, *, unread: bool):
         size = self._owner._avatar_size
         cell = option.rect.adjusted(6, 0, 0, 0)
         x = cell.x() + (cell.width() - size) / 2.0
@@ -737,6 +867,7 @@ class _PawchiveAvatarDelegate(TableItemDelegate):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setClipPath(path)
             painter.drawPixmap(circle.toRect(), pixmap)
+            painter.setClipping(False)
         else:
             dark = isDarkTheme()
             painter.setPen(Qt.PenStyle.NoPen)
@@ -746,7 +877,193 @@ class _PawchiveAvatarDelegate(TableItemDelegate):
             painter.setFont(getFont(max(12, size // 2)))
             painter.setPen(Qt.GlobalColor.white if dark else Qt.GlobalColor.black)
             painter.drawText(circle, Qt.AlignmentFlag.AlignCenter, initial)
+
+        if unread:
+            dark = isDarkTheme()
+            halo = QColor("#18181b") if dark else QColor("#fafaf9")
+            dot_color = themeColor()
+            dot_r = 4.0
+            dot_cx = circle.right() - 2.0
+            dot_cy = circle.top() + 3.0
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(halo)
+            painter.drawEllipse(QRectF(dot_cx - dot_r - 1.5, dot_cy - dot_r - 1.5, (dot_r + 1.5) * 2, (dot_r + 1.5) * 2))
+            painter.setBrush(dot_color)
+            painter.drawEllipse(QRectF(dot_cx - dot_r, dot_cy - dot_r, dot_r * 2, dot_r * 2))
         painter.restore()
+
+    def _paint_new_badge(self, painter: QPainter, option):
+        text = self._new_badge_text()
+        badge_w = self._new_badge_width()
+        badge_h = 18
+        if option.rect.width() < badge_w + 28:
+            return
+        bx = option.rect.right() - badge_w - 10
+        by = option.rect.y() + (option.rect.height() - badge_h) / 2.0
+        rect = QRectF(bx, by, float(badge_w), float(badge_h))
+
+        dark = isDarkTheme()
+        accent = themeColor()
+        fill = QColor(accent)
+        fill.setAlpha(58 if dark else 34)
+        border = QColor(accent)
+        border.setAlpha(150 if dark else 115)
+        fg = QColor("#f4f4f5") if dark else accent.darker(125)
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(fill)
+        painter.setPen(border)
+        painter.drawRoundedRect(rect, badge_h / 2.0, badge_h / 2.0)
+        font = getFont(10)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(fg)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        painter.restore()
+
+
+class _Aria2StatusPill(QFrame):
+    """Subtle compact Aria2 environment status capsule inside ``title_block``.
+
+    Separates "Aria2 busy (download lock held)" (animated micro progress ring)
+    from "Aria2 ready" (green dot) and "Aria2 not ready" (amber-red dot,
+    clickable to jump to Settings). Hidden in ``ENV_STATE_UNKNOWN`` so initial
+    load never flashes noise.
+    """
+
+    clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("PawchiveAria2StatusPill")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(26)
+        self._state = ENV_STATE_UNKNOWN
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 3, 10, 3)
+        lay.setSpacing(6)
+
+        self._spinner = IndeterminateProgressRing(self, start=False)
+        self._spinner.setObjectName("PawchiveAria2Spinner")
+        self._spinner.setFixedSize(14, 14)
+        self._spinner.setStrokeWidth(2)
+        self._spinner.hide()
+
+        self._dot = QLabel(self)
+        self._dot.setObjectName("PawchiveAria2Dot")
+        self._dot.setFixedSize(8, 8)
+        self._dot.hide()
+
+        self._label = CaptionLabel("", self)
+        self._label.setObjectName("PawchiveAria2Label")
+
+        lay.addWidget(self._spinner, 0, Qt.AlignmentFlag.AlignVCenter)
+        lay.addWidget(self._dot, 0, Qt.AlignmentFlag.AlignVCenter)
+        lay.addWidget(self._label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.hide()
+
+    @property
+    def state(self) -> str:
+        return self._state
+
+    @property
+    def text(self) -> str:
+        return self._label.text()
+
+    def is_animating(self) -> bool:
+        return (
+            self._state == ENV_STATE_BUSY
+            and self._spinner.isVisibleTo(self)
+            and self._spinner.aniGroup.state() == self._spinner.aniGroup.State.Running
+        )
+
+    def stop(self) -> None:
+        self._spinner.stop()
+
+    def set_state(self, state: str) -> None:
+        self._state = state
+        if state == ENV_STATE_UNKNOWN:
+            self._spinner.stop()
+            self._spinner.hide()
+            self._dot.hide()
+            self._label.setText("")
+            self.setToolTip("")
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.hide()
+            return
+        if state == ENV_STATE_BUSY:
+            self._dot.hide()
+            self._spinner.show()
+            self._spinner.start()
+            self._label.setText(qtTrId("pawchive_ux.env.aria2_busy"))
+            self.setToolTip(qtTrId("pawchive_ux.env.aria2_busy_hint"))
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        elif state == ENV_STATE_READY:
+            self._spinner.stop()
+            self._spinner.hide()
+            self._dot.show()
+            self._label.setText(qtTrId("pawchive_ux.env.aria2_ready"))
+            self.setToolTip("")
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        else:
+            self._spinner.stop()
+            self._spinner.hide()
+            self._dot.show()
+            self._label.setText(qtTrId("pawchive_ux.env.aria2_not_ready"))
+            self.setToolTip(qtTrId("pawchive.env.go_settings_hint"))
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.apply_theme()
+        self.show()
+        self.adjustSize()
+
+    def apply_theme(self) -> None:
+        dark = isDarkTheme()
+        if self._state == ENV_STATE_BUSY:
+            bg = "rgba(56, 189, 248, 0.14)" if dark else "rgba(14, 116, 144, 0.10)"
+            border = "rgba(56, 189, 248, 0.34)" if dark else "rgba(14, 116, 144, 0.28)"
+            fg = "#7dd3fc" if dark else "#0e7490"
+            ring_light, ring_dark = "#0284c7", "#38bdf8"
+            dot_color = ring_dark if dark else ring_light
+            self._spinner.setCustomBarColor(ring_light, ring_dark)
+        elif self._state == ENV_STATE_READY:
+            bg = "rgba(74, 222, 128, 0.13)" if dark else "rgba(22, 163, 74, 0.10)"
+            border = "rgba(74, 222, 128, 0.32)" if dark else "rgba(22, 163, 74, 0.28)"
+            fg = "#86efac" if dark else "#15803d"
+            dot_color = "#4ade80" if dark else "#16a34a"
+        else:
+            bg = "rgba(251, 191, 36, 0.14)" if dark else "rgba(217, 119, 6, 0.12)"
+            border = "rgba(251, 191, 36, 0.36)" if dark else "rgba(217, 119, 6, 0.34)"
+            fg = "#fcd34d" if dark else "#b45309"
+            dot_color = "#f59e0b" if dark else "#d97706"
+
+        self.setStyleSheet(
+            f"QFrame#PawchiveAria2StatusPill {{"
+            f" background: {bg};"
+            f" border: 1px solid {border};"
+            f" border-radius: 13px;"
+            f"}}"
+            f" QLabel#PawchiveAria2Label {{"
+            f" color: {fg};"
+            f" background: transparent;"
+            f" font-weight: 600;"
+            f"}}"
+        )
+        self._dot.setStyleSheet(
+            f"QLabel#PawchiveAria2Dot {{ background: {dot_color}; border-radius: 4px; }}"
+        )
+
+    def mouseReleaseEvent(self, event) -> None:
+        if (
+            self._state == ENV_STATE_DOWN
+            and event.button() == Qt.MouseButton.LeftButton
+            and self.rect().contains(event.pos())
+        ):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
 
 
 class PawchiveTableView(QFrame):
@@ -754,11 +1071,19 @@ class PawchiveTableView(QFrame):
 
     closed = Signal()
 
-    def __init__(self, authors_db: PawchiveAuthorsDb, parent):
+    def __init__(
+        self,
+        authors_db: PawchiveAuthorsDb,
+        parent,
+        *,
+        update_store: CreatorUpdateStore | None = None,
+    ):
         super().__init__(parent)
         self.setObjectName("PawchiveAuthorsBrowser")
         self.interface = parent
         self.authors_db = authors_db
+        self._update_store = update_store if update_store is not None else CreatorUpdateStore()
+        self._pre_recent_sort: tuple[str, bool] = ("favorited", True)
         self._table_initialized = False
 
         self._avatar_size = 32
@@ -787,11 +1112,16 @@ class PawchiveTableView(QFrame):
         self.layout.setContentsMargins(0, 0, 0, 0)
         self.layout.setSpacing(8)
 
-        self.virtual_model = VirtualPawchiveTableModel(authors_db)
+        self.virtual_model = VirtualPawchiveTableModel(
+            authors_db,
+            unread_checker=self.is_author_unread,
+        )
         self.virtual_model.row_count_changed.connect(self._on_row_count_changed)
+        self.virtual_model.unread_favorites_count_changed.connect(self._on_unread_count_changed)
 
         self.set_table()
         self.setupUi()
+        self.virtual_model.sort_changed.connect(self._on_model_sort_changed)
 
     def setupUi(self):
         self.query_frame = QFrame(self)
@@ -837,9 +1167,51 @@ class PawchiveTableView(QFrame):
         self.service_scroll.setWidget(self.service_chips)
         self.service_chips.setAutoFillBackground(False)
 
+        self.favorites_bar = QFrame(self)
+        self.favorites_bar.setObjectName("PawchiveFavoritesBar")
+        self.favorites_bar.setFixedHeight(34)
+        fav_bar_layout = QHBoxLayout(self.favorites_bar)
+        fav_bar_layout.setContentsMargins(4, 2, 4, 2)
+        fav_bar_layout.setSpacing(8)
+
+        self.sort_recent_btn = PillPushButton(
+            FIF.HISTORY,
+            qtTrId("pawchive_ux.favorites.sort_updated"),
+            self.favorites_bar,
+        )
+        self.sort_recent_btn.setObjectName("PawchiveFavSortRecentBtn")
+        self.sort_recent_btn.setCheckable(True)
+        self.sort_recent_btn.setFixedHeight(28)
+        self.sort_recent_btn.toggled.connect(self._on_sort_recent_toggled)
+
+        self.unread_only_btn = PillPushButton(
+            FIF.UPDATE,
+            qtTrId("pawchive_ux.favorites.new_posts_only"),
+            self.favorites_bar,
+        )
+        self.unread_only_btn.setObjectName("PawchiveFavUnreadOnlyBtn")
+        self.unread_only_btn.setCheckable(True)
+        self.unread_only_btn.setFixedHeight(28)
+        self.unread_only_btn.toggled.connect(self._on_unread_only_toggled)
+
+        self.unread_summary_label = CaptionLabel("", self.favorites_bar)
+        self.unread_summary_label.setObjectName("PawchiveUnreadSummaryLabel")
+        self.unread_summary_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        self.unread_summary_label.hide()
+
+        fav_bar_layout.addWidget(self.sort_recent_btn)
+        fav_bar_layout.addWidget(self.unread_only_btn)
+        fav_bar_layout.addStretch(1)
+        fav_bar_layout.addWidget(self.unread_summary_label)
+        self.favorites_bar.hide()
+
         self.layout.addWidget(self.query_frame)
         self.layout.addWidget(self.service_scroll)
+        self.layout.addWidget(self.favorites_bar)
         self.layout.addWidget(self.tableView, 1)
+        self.apply_theme()
 
     def set_table(self):
         self.tableView = TableView(self)
@@ -928,14 +1300,85 @@ class PawchiveTableView(QFrame):
     def show_favorites_only(self):
         favorite_ids = pawchive_cfg.fav.get_favorites()
         self._clear_avatar_widgets()
-        self.virtual_model.show_favorites_only(favorite_ids)
+        self.favorites_bar.show()
+        self._sync_sort_recent_button()
+        self.virtual_model.show_favorites_only(
+            favorite_ids,
+            unread_only=self.unread_only_btn.isChecked(),
+        )
         self._apply_column_layout()
         self.tableView.viewport().update()
 
     def show_all_authors(self):
         self._clear_avatar_widgets()
+        self.favorites_bar.hide()
+        self.unread_summary_label.hide()
         self.virtual_model.show_all_authors()
         self._apply_column_layout()
+
+    def is_author_unread(self, author: PawchiveAuthor) -> bool:
+        return self._update_store.has_unread(author)
+
+    def _sync_sort_recent_button(self) -> None:
+        query = self.virtual_model.current_query()
+        is_recent = query.sort_column == "updated" and bool(query.sort_desc)
+        with QSignalBlocker(self.sort_recent_btn):
+            self.sort_recent_btn.setChecked(is_recent)
+
+    def _on_sort_recent_toggled(self, checked: bool) -> None:
+        query = self.virtual_model.current_query()
+        if checked:
+            if not (query.sort_column == "updated" and query.sort_desc):
+                self._pre_recent_sort = (query.sort_column, bool(query.sort_desc))
+            self._clear_avatar_widgets()
+            self.virtual_model.set_sort_order("updated", True)
+        else:
+            prev_col, prev_desc = self._pre_recent_sort
+            if prev_col == "updated" and prev_desc:
+                prev_col, prev_desc = "favorited", True
+            self._clear_avatar_widgets()
+            self.virtual_model.set_sort_order(prev_col, prev_desc)
+        self._apply_column_layout()
+
+    def _on_unread_only_toggled(self, checked: bool) -> None:
+        self._clear_avatar_widgets()
+        self.virtual_model.set_unread_only(checked)
+
+    def _on_model_sort_changed(self, sort_column: str, sort_desc: bool) -> None:
+        if hasattr(self, "sort_recent_btn"):
+            is_recent = sort_column == "updated" and bool(sort_desc)
+            with QSignalBlocker(self.sort_recent_btn):
+                self.sort_recent_btn.setChecked(is_recent)
+        self._apply_column_layout()
+
+    def _on_unread_count_changed(self, count: int) -> None:
+        if not hasattr(self, "unread_summary_label"):
+            return
+        if count > 0 and self.virtual_model.favorites_only_mode:
+            self.unread_summary_label.setText(
+                qtTrId("pawchive_ux.favorites.unread_summary").format(count=int(count))
+            )
+            self.unread_summary_label.show()
+        else:
+            self.unread_summary_label.hide()
+
+    def on_creator_viewed(self) -> None:
+        """Refresh unread indicators/filtering after a creator is opened or loaded."""
+        if not self.virtual_model.favorites_only_mode:
+            return
+        if self.unread_only_btn.isChecked():
+            self._clear_avatar_widgets()
+            self.virtual_model._reload_count(reset_window=True)
+        else:
+            self.virtual_model.refresh_unread_summary()
+            self.tableView.viewport().update()
+
+    def apply_theme(self) -> None:
+        palette = pawchive_style.PawchiveUiPalette.current()
+        self.unread_summary_label.setStyleSheet(
+            f"QLabel#PawchiveUnreadSummaryLabel {{ color: {palette.muted_text}; background: transparent; }}"
+        )
+        self.tableView.viewport().update()
 
     def _apply_column_layout(self):
         tb_width = self.tableView.viewport().width()
@@ -1174,12 +1617,15 @@ class _GridDownloadBridge(QObject):
 class PawchiveInterface(QFrame):
     """Pawchive界面Widget类"""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, creator_update_store: CreatorUpdateStore | None = None):
         super().__init__(parent=parent)
         self.parent_window = parent
         self.table_inited = False
         self.table_window: PawchiveTableView | None = None
         self.works_bar: PawchiveTabsBar | None = None
+        self._creator_updates = (
+            creator_update_store if creator_update_store is not None else CreatorUpdateStore()
+        )
         self._table_task_mgr = AsyncTaskManager(self) if parent is not None else None
         self._download_ring_busy = False
         self._download_total = 0
@@ -1206,6 +1652,7 @@ class PawchiveInterface(QFrame):
         self._env_probe_at = 0.0
         self._env_pending: set[str] = set()
         self._env_values: dict[str, bool] = {}
+        self._env_states: dict[str, str] = {}
         self._env_notice_bars: dict[str, InfoBar] = {}
         self._env_notice_muted: set[str] = set()
         self._env_probe_timeout = QTimer(self)
@@ -1262,6 +1709,12 @@ class PawchiveInterface(QFrame):
             pass
 
     def _on_interface_destroyed(self, _obj=None) -> None:
+        if getattr(self, "_env_probe_timeout", None) is not None:
+            self._env_probe_timeout.stop()
+        if getattr(self, "_env_prober", None) is not None:
+            self._env_prober.invalidate()
+        if getattr(self, "aria2_status_pill", None) is not None:
+            self.aria2_status_pill.stop()
         if self._tour_overlay is not None:
             self._tour_overlay.dismiss()
         listener = getattr(self, "_theme_listener", None)
@@ -1478,11 +1931,24 @@ class PawchiveInterface(QFrame):
         bar = self.works_bar
         if bar is None:
             return None
+        author_name = str(getattr(author, "name", "") or "")
+        service = str(getattr(author, "service", "") or "")
+        creator_id = str(getattr(author, "id", "") or "")
+        author_updated = max(0, int(getattr(author, "updated", 0) or 0))
         tab = bar.open_author(
-            author_name=str(getattr(author, "name", "") or ""),
-            service=str(getattr(author, "service", "") or ""),
-            creator_id=str(getattr(author, "id", "") or ""),
+            author_name=author_name,
+            service=service,
+            creator_id=creator_id,
         )
+        tab._author_updated = max(int(getattr(tab, "_author_updated", 0) or 0), author_updated)
+        if creator_id:
+            self._creator_updates.mark_viewed(
+                service,
+                creator_id,
+                updated=author_updated,
+            )
+            if self.table_window is not None:
+                self.table_window.on_creator_viewed()
         if not getattr(tab, "_host_hooked", False):
             tab._host_hooked = True
             rules, error = _parse_pawchive_filter_rules(
@@ -1949,11 +2415,24 @@ class PawchiveInterface(QFrame):
             str(pawchive_cfg.filterText.value or "")
         )
         tab.set_filter_rules(None if error else rules)
+        offset_loaded = int(getattr(page_obj, "offset", tab.grid.state.offset) or 0)
         tab.append_page(
             groups,
             has_more=bool(getattr(page_obj, "has_more", False)),
-            offset=int(getattr(page_obj, "offset", tab.grid.state.offset) or 0),
+            offset=offset_loaded,
         )
+        if offset_loaded == 0:
+            latest_pid, latest_ts = extract_latest_post_info(posts)
+            effective_updated = max(int(getattr(tab, "_author_updated", 0) or 0), latest_ts)
+            if latest_pid or effective_updated > 0:
+                self._creator_updates.mark_viewed(
+                    tab.service,
+                    tab.creator_id,
+                    post_id=latest_pid,
+                    updated=effective_updated,
+                )
+                if self.table_window is not None:
+                    self.table_window.on_creator_viewed()
         tab.grid.set_loading(False)
         # 顶栏计数/页码在 append_page 里已同步；这里再收一次错误态，避免旧错误压在
         # 新内容上（用户现场："切回 tab 还显示连不上站点"）。
@@ -2214,16 +2693,22 @@ class PawchiveInterface(QFrame):
     def _on_env_result(self, kind: str, ok: bool):
         """工作线程结果回主线程（Signal 排队连接）：落状态 + 只重绘这一条提示。"""
         self._env_pending.discard(kind)
-        self._env_values[kind] = bool(ok)
-        self._render_env_notice(kind, bool(ok))
+        ready = bool(ok)
+        self._env_values[kind] = ready
+        state = ENV_STATE_READY if ready else ENV_STATE_DOWN
+        self._env_states[kind] = state
+        if kind == KIND_ARIA2 and hasattr(self, "aria2_status_pill"):
+            self.aria2_status_pill.set_state(state)
+        self._render_env_notice(kind, ready)
         if not self._env_pending:
             self._env_probe_timeout.stop()
 
     def _on_env_probe_timeout(self):
-        """3s 未回：按"不可用"先渲染，不继续等（引擎锁被后台长时间持有时就是这样）。
+        """3s 未回：结合 ``EnvProber.busy()`` 区分「Aria2 持锁忙碌」与「未就绪」。
 
-        晚到的结果仍会走 ``_on_env_result`` 把提示改回真实状态——超时只是
-        "先给个保守结论"，不是放弃这一轮。
+        后台下载持有引擎 RLock 时，``prober.busy()`` 仍为 True：此时展示微动效
+        「Aria2 忙碌中（下载持锁）」而不弹出错误告警；待晚到结果通过
+        ``_on_finished`` 返回后，再静默转为就绪绿态或真实未就绪态。
 
         **必须校验轮次**：``QTimer`` 是复用同一个的，若不比对 generation，上一轮
         的超时会在新一轮出结果之后才到，把刚画好的"正常"按"不可用"覆盖回去。
@@ -2232,8 +2717,16 @@ class PawchiveInterface(QFrame):
         expected = getattr(self, "_env_timeout_generation", -1)
         if prober is not None and expected != prober.generation:
             return
+        prober_busy = bool(prober is not None and prober.busy())
         for kind in sorted(self._env_pending):
-            self._render_env_notice(kind, False)
+            state = resolve_timeout_state(kind, prober_busy=prober_busy)
+            self._env_states[kind] = state
+            if kind == KIND_ARIA2 and hasattr(self, "aria2_status_pill"):
+                self.aria2_status_pill.set_state(state)
+            if state == ENV_STATE_BUSY:
+                self._close_env_notice(kind)
+            else:
+                self._render_env_notice(kind, False)
         self._env_pending.clear()
 
     def _render_env_notice(self, kind: str, ok: bool):
@@ -2486,8 +2979,11 @@ class PawchiveInterface(QFrame):
         self.tip_line = StrongBodyLabel("", self.title_block)
         self.tip_line.setTextFormat(Qt.TextFormat.RichText)
         self.tip_line.setObjectName("PawchiveTipLine")
+        self.aria2_status_pill = _Aria2StatusPill(self.title_block)
+        self.aria2_status_pill.clicked.connect(self._goto_aria2_settings)
         title_block_layout.addWidget(self.title_label)
         title_block_layout.addWidget(self.tip_line, 1)
+        title_block_layout.addWidget(self.aria2_status_pill, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.showTbBtn = ToggleToolButton(FIF.PEOPLE, self)
         self.showTbBtn.setMinimumHeight(50)
@@ -2636,7 +3132,11 @@ class PawchiveInterface(QFrame):
         content_layout.setSpacing(6)
 
         self.content_stack = QStackedWidget(self.content_shell)
-        self.table_window = PawchiveTableView(PawchiveAuthorsDb(authors_db_path()), self)
+        self.table_window = PawchiveTableView(
+            PawchiveAuthorsDb(authors_db_path()),
+            self,
+            update_store=self._creator_updates,
+        )
         self.table_inited = True
         self.works_bar = PawchiveTabsBar(
             self,
@@ -2701,6 +3201,12 @@ class PawchiveInterface(QFrame):
         if nav is not None and _qt_is_valid(nav):
             nav.apply_theme()
             self._place_page_nav()
+        pill = getattr(self, "aria2_status_pill", None)
+        if pill is not None and _qt_is_valid(pill) and pill.state != ENV_STATE_UNKNOWN:
+            pill.apply_theme()
+        table_win = getattr(self, "table_window", None)
+        if table_win is not None and _qt_is_valid(table_win):
+            table_win.apply_theme()
         self._update_filter_badge()
         self._sync_tip_line()
 

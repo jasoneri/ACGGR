@@ -728,3 +728,16 @@ settings_ux:
     speed_none: '--'
     title: Image disk cache
     tooltip: "Cache directory: {path}\nUsage: {used} / {limit} ({count} items)\nDanbooru throughput: {danbooru_speed}\nPawchive throughput: {pawchive_speed}"
+
+# pawchive-ux
+pawchive_ux:
+  env:
+    aria2_busy: Aria2 busy (download lock held)
+    aria2_busy_hint: Background downloads are holding the Aria2 engine lock; status will update automatically once the probe returns.
+    aria2_not_ready: Aria2 not ready
+    aria2_ready: Aria2 ready
+  favorites:
+    new_badge: NEW
+    new_posts_only: New posts only
+    sort_updated: Recently updated
+    unread_summary: '{count} with new posts'

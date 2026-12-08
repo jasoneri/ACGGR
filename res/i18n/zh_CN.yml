@@ -728,3 +728,16 @@ settings_ux:
     speed_none: 暂无测速
     title: 图片磁盘缓存
     tooltip: "图片缓存目录：{path}\n当前占用：{used} / {limit}（{count} 项）\nDanbooru 实测速率：{danbooru_speed}\nPawchive 实测速率：{pawchive_speed}"
+
+# pawchive-ux
+pawchive_ux:
+  env:
+    aria2_busy: Aria2 忙碌中（下载持锁）
+    aria2_busy_hint: 后台下载正在持有 Aria2 引擎锁，探测结果返回后将自动恢复就绪态。
+    aria2_not_ready: Aria2 未就绪
+    aria2_ready: Aria2 就绪
+  favorites:
+    new_badge: 新帖
+    new_posts_only: 仅看有新帖
+    sort_updated: 按最近更新排序
+    unread_summary: '{count} 位有新帖'

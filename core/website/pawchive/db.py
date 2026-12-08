@@ -394,6 +394,20 @@ class PawchiveAuthorsDb:
             rows = conn.execute(sql, [*params, safe_limit, safe_offset]).fetchall()
         return [_author_from_row(row) for row in rows]
 
+    def fetch_by_ids(self, ids: tuple[str, ...] | list[str]) -> list[PawchiveAuthor]:
+        """Fetch authors matching ``ids`` (read-only, primary-key lookup)."""
+        cleaned = tuple(str(item) for item in (ids or ()) if str(item))
+        if not cleaned or not self._has_readable_db():
+            return []
+        placeholders = ",".join("?" for _ in cleaned)
+        sql = (
+            "SELECT authors.id, authors.name, authors.service, authors.updated, authors.favorited "
+            f"FROM authors WHERE authors.id IN ({placeholders})"
+        )
+        with closing(_readonly_connect(self.db_path)) as conn:
+            rows = conn.execute(sql, list(cleaned)).fetchall()
+        return [_author_from_row(row) for row in rows]
+
 
 def build_pawchive_db_from_creators_bytes(db_path: Path, payload: bytes) -> int:
     data = json.loads(payload.decode("utf-8"))

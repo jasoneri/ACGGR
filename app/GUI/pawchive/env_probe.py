@@ -15,12 +15,33 @@ from __future__ import annotations
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Qt
 
-#: 探测最长等待：超时后界面按"未知"先渲染，晚到的结果再修正（见 UI 侧 ``_on_env_timeout``）。
+#: 探测最长等待：超时后若 aria2 探测线程仍在持锁运行（``EnvProber.busy()``），
+#: 界面显示「Aria2 忙碌中（下载持锁）」而非误报未就绪；晚到的结果再修正
+#: （见 UI 侧 ``_on_env_probe_timeout``）。
 PROBE_TIMEOUT_MS = 3000
 
 #: generation 里 kind 的取值。
 KIND_ARIA2 = "aria2"
 KIND_REDIS = "redis"
+
+#: UI 侧环境状态语义：区分「持锁忙碌」与「未就绪/未知」。
+ENV_STATE_UNKNOWN = "unknown"
+ENV_STATE_BUSY = "busy"
+ENV_STATE_READY = "ready"
+ENV_STATE_DOWN = "down"
+
+
+def resolve_timeout_state(kind: str, *, prober_busy: bool) -> str:
+    """Resolve UI state when a probe exceeds ``PROBE_TIMEOUT_MS``.
+
+    Aria2's ``is_ready()`` acquires the engine RLock held by active background
+    downloads. When ``EnvProber.busy()`` is still ``True`` at timeout, treat
+    aria2 as busy (lock held) rather than down/error; late results arriving via
+    ``_on_finished`` will transition cleanly to ready or down.
+    """
+    if kind == KIND_ARIA2 and prober_busy:
+        return ENV_STATE_BUSY
+    return ENV_STATE_DOWN
 
 
 def probe_aria2() -> bool:
@@ -137,10 +158,15 @@ class EnvProber(QObject):
 
 
 __all__ = [
-    "EnvProber",
+    "ENV_STATE_BUSY",
+    "ENV_STATE_DOWN",
+    "ENV_STATE_READY",
+    "ENV_STATE_UNKNOWN",
     "KIND_ARIA2",
     "KIND_REDIS",
     "PROBE_TIMEOUT_MS",
+    "EnvProber",
     "probe_aria2",
     "probe_redis",
+    "resolve_timeout_state",
 ]
