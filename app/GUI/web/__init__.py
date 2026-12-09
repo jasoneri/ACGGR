@@ -152,6 +152,7 @@ class WebInterface(QFrame):
         self._profile = None
         self._ariang_host = None
         self._ariang_html_loaded = False
+        self._show_generation = 0
         self._download_progress_text = ""
         self._service_tabs: dict[str, QFrame] = {}
         self._setup_ui()
@@ -328,6 +329,7 @@ class WebInterface(QFrame):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._show_generation += 1
         self._maybe_start_first_download()
         self._ensure_engine_async()
 
@@ -551,7 +553,13 @@ class WebInterface(QFrame):
         if window is None:
             return
         stacked = getattr(window, "stackedWidget", None)
-        disable_pop = stacked is not None and getattr(stacked, "isAnimationEnabled", False)
+        anim_attr = getattr(stacked, "isAnimationEnabled", False)
+        was_anim_enabled = bool(anim_attr() if callable(anim_attr) else anim_attr)
+        disable_pop = (
+            stacked is not None
+            and was_anim_enabled
+            and callable(getattr(stacked, "setAnimationEnabled", None))
+        )
         if disable_pop:
             stacked.setAnimationEnabled(False)
         try:
@@ -559,6 +567,22 @@ class WebInterface(QFrame):
         finally:
             if disable_pop:
                 stacked.setAnimationEnabled(True)
+        nav = getattr(window, "navigationInterface", None)
+        set_current_item = getattr(nav, "setCurrentItem", None)
+        if callable(set_current_item):
+            route_key_for = getattr(window, "_route_key_for", None)
+            route_key = route_key_for("web") if callable(route_key_for) else self.objectName()
+            set_current_item(route_key)
+
+    def open_ariang_tab(self) -> None:
+        """Switch the main window to WebInterface, focus AriaNg, and ensure aria2 asynchronously."""
+        prev_show_gen = self._show_generation
+        self._switch_parent_here()
+        self._show_ariang_tab()
+        if self._show_generation == prev_show_gen:
+            if self.isVisible():
+                self._maybe_start_first_download()
+            self._ensure_engine_async()
 
     def open_service_tab(self, service_name: str, url: str) -> QFrame:
         """Station-controller window_factory: one persistent tab per service.

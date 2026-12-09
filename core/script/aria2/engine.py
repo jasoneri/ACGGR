@@ -82,15 +82,34 @@ class AcggrAria2Engine:
         self._lock = threading.RLock()
         self._endpoint: RuntimeEndpoint | None = None
         self._process: subprocess.Popen | None = None
+        self._last_error: str | None = None
 
     @property
     def endpoint(self) -> RuntimeEndpoint | None:
         with self._lock:
             return self._endpoint
 
+    def last_error(self) -> str | None:
+        return self._last_error
+
+    def clear_error(self) -> None:
+        self._last_error = None
+
     def is_ready(self) -> bool:
         with self._lock:
-            return self._endpoint is not None and self._endpoint_reachable(self._endpoint)
+            if self._endpoint is not None and self._endpoint_reachable(self._endpoint):
+                self._last_error = None
+                return True
+            if self._process is not None and not self._process_alive():
+                self._process = None
+            if singleton_enabled():
+                attached = self._attach_existing()
+                if attached is not None:
+                    self._endpoint = attached
+                    self._last_error = None
+                    return True
+            self._endpoint = None
+            return False
 
     def ensure(
         self,
@@ -101,18 +120,25 @@ class AcggrAria2Engine:
         progress_callback=None,
     ) -> RuntimeEndpoint:
         with self._lock:
-            resolved_proxy = normalize_proxy_arg(proxy)
-            dns = resolve_dns_server(dns_server)
-            if not force_restart and self._endpoint is not None and self._endpoint_reachable(self._endpoint):
-                return self._endpoint
-            self._stop_locked()
-            if singleton_enabled():
-                attached = self._attach_existing()
-                if attached is not None:
-                    self._endpoint = attached
-                    write_heartbeat(os.getpid())
-                    return attached
-            return self._spawn_owned(resolved_proxy, dns, progress_callback)
+            try:
+                resolved_proxy = normalize_proxy_arg(proxy)
+                dns = resolve_dns_server(dns_server)
+                if not force_restart and self._endpoint is not None and self._endpoint_reachable(self._endpoint):
+                    self._last_error = None
+                    return self._endpoint
+                self._stop_locked()
+                if singleton_enabled():
+                    attached = self._attach_existing()
+                    if attached is not None:
+                        self._endpoint = attached
+                        self._last_error = None
+                        return attached
+                endpoint = self._spawn_owned(resolved_proxy, dns, progress_callback)
+                self._last_error = None
+                return endpoint
+            except Exception as exc:
+                self._last_error = str(exc) or exc.__class__.__name__
+                raise
 
     def _endpoint_reachable(self, endpoint: RuntimeEndpoint) -> bool:
         """Clients and adopted owners hold no subprocess; liveness is the RPC ping."""
@@ -123,6 +149,7 @@ class AcggrAria2Engine:
     def _attach_existing(self) -> RuntimeEndpoint | None:
         from_env = self._endpoint_from_env()
         if from_env is not None:
+            write_heartbeat(os.getpid())
             return from_env
         with exclusive_instance_lock():
             try:
@@ -157,6 +184,7 @@ class AcggrAria2Engine:
             history_watch.start()
         else:
             logger.info(f"[AcggrAria2] attached to running aria2 port={endpoint.port} pid={endpoint.pid}")
+        write_heartbeat(os.getpid())
         return endpoint
 
     def _endpoint_from_env(self) -> RuntimeEndpoint | None:
