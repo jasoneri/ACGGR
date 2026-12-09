@@ -24,11 +24,41 @@ PROBE_TIMEOUT_MS = 3000
 KIND_ARIA2 = "aria2"
 KIND_REDIS = "redis"
 
-#: UI 侧环境状态语义：区分「持锁忙碌」与「未就绪/未知」。
+#: UI 侧环境状态语义：区分「按需待命」「持锁忙碌」「已就绪」与「真实异常」。
 ENV_STATE_UNKNOWN = "unknown"
+ENV_STATE_STANDBY = "standby"
 ENV_STATE_BUSY = "busy"
 ENV_STATE_READY = "ready"
 ENV_STATE_DOWN = "down"
+
+
+def aria2_last_error() -> str | None:
+    """读取引擎最近一次 ``ensure()`` 启动失败原因；正常惰性未拉起或已恢复时返回 ``None``。"""
+    try:
+        from core.script.aria2.engine import get_engine
+
+        engine = get_engine()
+        raw = getattr(engine, "last_error", lambda: None)()
+    except Exception:  # noqa: BLE001 - 状态读取自身不得抛给 UI
+        return None
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    return text or None
+
+
+def resolve_aria2_state(
+    ready: bool,
+    *,
+    last_error: str | None = None,
+    local_failed: bool = False,
+) -> str:
+    """区分 Aria2 惰性待命（未拉起且无报错）与真实启动/RPC 失败。"""
+    if ready:
+        return ENV_STATE_READY
+    if last_error or local_failed:
+        return ENV_STATE_DOWN
+    return ENV_STATE_STANDBY
 
 
 def resolve_timeout_state(kind: str, *, prober_busy: bool) -> str:
@@ -161,12 +191,15 @@ __all__ = [
     "ENV_STATE_BUSY",
     "ENV_STATE_DOWN",
     "ENV_STATE_READY",
+    "ENV_STATE_STANDBY",
     "ENV_STATE_UNKNOWN",
     "KIND_ARIA2",
     "KIND_REDIS",
     "PROBE_TIMEOUT_MS",
     "EnvProber",
+    "aria2_last_error",
     "probe_aria2",
     "probe_redis",
+    "resolve_aria2_state",
     "resolve_timeout_state",
 ]

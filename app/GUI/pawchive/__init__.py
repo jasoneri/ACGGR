@@ -74,13 +74,16 @@ from app.GUI.pawchive.env_probe import (
     ENV_STATE_BUSY,
     ENV_STATE_DOWN,
     ENV_STATE_READY,
+    ENV_STATE_STANDBY,
     ENV_STATE_UNKNOWN,
     EnvProber,
     KIND_ARIA2,
     KIND_REDIS,
     PROBE_TIMEOUT_MS,
+    aria2_last_error,
     probe_aria2,
     probe_redis,
+    resolve_aria2_state,
     resolve_timeout_state,
 )
 from app.GUI.pawchive.tabs import PawchivePageNav, PawchiveTabsBar, _tr_or
@@ -131,6 +134,7 @@ _PAWCHIVE_ENV_I18N_KEYS = (
 _PAWCHIVE_WINDOW_SIZE = 384
 _PAWCHIVE_FTS_TASK_ID = "pawchive_authors_fts_ensure"
 _PAWCHIVE_DB_BG_REFRESH_TASK_ID = "pawchive_db_bg_refresh"
+_PAWCHIVE_ARIA2_RETRY_TASK_ID = "pawchive_aria2_engine_retry"
 # 作者库静默刷新阈值：本地 pawchive.db mtime 超过 7 天才在后台拉一次新库。
 _PAWCHIVE_DB_REFRESH_HOURS = 168
 # 遮罩消散：与 jsoneri 检查层同一套扫描算法（宽 0 → 满宽，OutCubic）。
@@ -926,10 +930,12 @@ class _PawchiveAvatarDelegate(TableItemDelegate):
 class _Aria2StatusPill(QFrame):
     """Subtle compact Aria2 environment status capsule inside ``title_block``.
 
-    Separates "Aria2 busy (download lock held)" (animated micro progress ring)
-    from "Aria2 ready" (green dot) and "Aria2 not ready" (amber-red dot,
-    clickable to jump to Settings). Hidden in ``ENV_STATE_UNKNOWN`` so initial
-    load never flashes noise.
+    Separates normal lazy standby (``ENV_STATE_STANDBY``, calm neutral slate),
+    active lock-held/starting (``ENV_STATE_BUSY``, animated micro progress ring),
+    ready (``ENV_STATE_READY``, ``#22C55E`` green dot), and genuine engine error
+    (``ENV_STATE_DOWN``, red error dot). Clickable in all visible states to jump
+    to AriaNg download queue (or retry starting Aria2 when ``ENV_STATE_DOWN``).
+    Hidden in ``ENV_STATE_UNKNOWN`` so initial load never flashes noise.
     """
 
     clicked = Signal()
@@ -1001,21 +1007,25 @@ class _Aria2StatusPill(QFrame):
             self._spinner.start()
             self._label.setText(qtTrId("pawchive_ux.env.aria2_busy"))
             self.setToolTip(qtTrId("pawchive_ux.env.aria2_busy_hint"))
-            self.setCursor(Qt.CursorShape.ArrowCursor)
+        elif state == ENV_STATE_STANDBY:
+            self._spinner.stop()
+            self._spinner.hide()
+            self._dot.show()
+            self._label.setText(qtTrId("pawchive_ux.env.aria2_standby"))
+            self.setToolTip(qtTrId("pawchive_ux.env.aria2_standby_hint"))
         elif state == ENV_STATE_READY:
             self._spinner.stop()
             self._spinner.hide()
             self._dot.show()
             self._label.setText(qtTrId("pawchive_ux.env.aria2_ready"))
-            self.setToolTip("")
-            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.setToolTip(qtTrId("pawchive_ux.env.aria2_ready_hint"))
         else:
             self._spinner.stop()
             self._spinner.hide()
             self._dot.show()
             self._label.setText(qtTrId("pawchive_ux.env.aria2_not_ready"))
-            self.setToolTip(qtTrId("pawchive.env.go_settings_hint"))
-            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.setToolTip(qtTrId("pawchive_ux.env.aria2_down_hint"))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.apply_theme()
         self.show()
         self.adjustSize()
@@ -1024,27 +1034,39 @@ class _Aria2StatusPill(QFrame):
         dark = isDarkTheme()
         if self._state == ENV_STATE_BUSY:
             bg = "rgba(56, 189, 248, 0.14)" if dark else "rgba(14, 116, 144, 0.10)"
+            hover_bg = "rgba(56, 189, 248, 0.22)" if dark else "rgba(14, 116, 144, 0.17)"
             border = "rgba(56, 189, 248, 0.34)" if dark else "rgba(14, 116, 144, 0.28)"
             fg = "#7dd3fc" if dark else "#0e7490"
             ring_light, ring_dark = "#0284c7", "#38bdf8"
             dot_color = ring_dark if dark else ring_light
             self._spinner.setCustomBarColor(ring_light, ring_dark)
+        elif self._state == ENV_STATE_STANDBY:
+            bg = "rgba(148, 163, 184, 0.14)" if dark else "rgba(100, 116, 139, 0.10)"
+            hover_bg = "rgba(148, 163, 184, 0.22)" if dark else "rgba(100, 116, 139, 0.17)"
+            border = "rgba(148, 163, 184, 0.34)" if dark else "rgba(100, 116, 139, 0.28)"
+            fg = "#cbd5e1" if dark else "#475569"
+            dot_color = "#94a3b8" if dark else "#64748b"
         elif self._state == ENV_STATE_READY:
-            bg = "rgba(74, 222, 128, 0.13)" if dark else "rgba(22, 163, 74, 0.10)"
-            border = "rgba(74, 222, 128, 0.32)" if dark else "rgba(22, 163, 74, 0.28)"
+            bg = "rgba(34, 197, 94, 0.14)" if dark else "rgba(22, 163, 74, 0.10)"
+            hover_bg = "rgba(34, 197, 94, 0.22)" if dark else "rgba(22, 163, 74, 0.17)"
+            border = "rgba(34, 197, 94, 0.34)" if dark else "rgba(22, 163, 74, 0.28)"
             fg = "#86efac" if dark else "#15803d"
-            dot_color = "#4ade80" if dark else "#16a34a"
+            dot_color = "#22C55E"
         else:
-            bg = "rgba(251, 191, 36, 0.14)" if dark else "rgba(217, 119, 6, 0.12)"
-            border = "rgba(251, 191, 36, 0.36)" if dark else "rgba(217, 119, 6, 0.34)"
-            fg = "#fcd34d" if dark else "#b45309"
-            dot_color = "#f59e0b" if dark else "#d97706"
+            bg = "rgba(239, 68, 68, 0.16)" if dark else "rgba(220, 38, 38, 0.10)"
+            hover_bg = "rgba(239, 68, 68, 0.24)" if dark else "rgba(220, 38, 38, 0.16)"
+            border = "rgba(248, 113, 113, 0.42)" if dark else "rgba(220, 38, 38, 0.32)"
+            fg = "#fca5a5" if dark else "#b91c1c"
+            dot_color = "#ef4444" if dark else "#dc2626"
 
         self.setStyleSheet(
             f"QFrame#PawchiveAria2StatusPill {{"
             f" background: {bg};"
             f" border: 1px solid {border};"
             f" border-radius: 13px;"
+            f"}}"
+            f" QFrame#PawchiveAria2StatusPill:hover {{"
+            f" background: {hover_bg};"
             f"}}"
             f" QLabel#PawchiveAria2Label {{"
             f" color: {fg};"
@@ -1057,10 +1079,11 @@ class _Aria2StatusPill(QFrame):
         )
 
     def mouseReleaseEvent(self, event) -> None:
+        pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
         if (
-            self._state == ENV_STATE_DOWN
+            self._state != ENV_STATE_UNKNOWN
             and event.button() == Qt.MouseButton.LeftButton
-            and self.rect().contains(event.pos())
+            and self.rect().contains(pos)
         ):
             self.clicked.emit()
         super().mouseReleaseEvent(event)
@@ -1655,6 +1678,8 @@ class PawchiveInterface(QFrame):
         self._env_states: dict[str, str] = {}
         self._env_notice_bars: dict[str, InfoBar] = {}
         self._env_notice_muted: set[str] = set()
+        self._aria2_failure_recorded: bool = False
+        self._aria2_retry_task_mgr: AsyncTaskManager | None = None
         self._env_probe_timeout = QTimer(self)
         self._env_probe_timeout.setSingleShot(True)
         self._env_probe_timeout.setInterval(PROBE_TIMEOUT_MS)
@@ -2316,6 +2341,7 @@ class PawchiveInterface(QFrame):
         failed_count = len(pre_failed) + len(errors)
         tab.set_download_activity(active=0, failed=failed_count)
         if submitted:
+            self._aria2_failure_recorded = False
             done_keys = [idents[s.identity_key] for s in submitted if s.identity_key in idents]
             if done_keys:
                 # 单个入口回灌：``apply_downloaded`` 内部按新增键计数并刷组头。
@@ -2330,11 +2356,16 @@ class PawchiveInterface(QFrame):
                 duration=4000,
                 parent=self,
             )
+            self._refresh_env_notice(force=True)
             return
         if failed_count:
+            if errors:
+                self._aria2_failure_recorded = True
             self._on_grid_download_failed(
                 tab, errors[0] if errors else qtTrId("pawchive.error.unknown_reason")
             )
+            return
+        self._refresh_env_notice(force=True)
 
     def _on_grid_download_failed(self, tab, error):
         """把技术错误翻译成**用户能照做的一句话**，堆栈只进日志。
@@ -2375,6 +2406,11 @@ class PawchiveInterface(QFrame):
                 logger.error(f"[pawchive] 下载失败: {detail}")
             except Exception:  # noqa: BLE001 - 日志失败不该影响提示
                 pass
+        bridge = getattr(self, "_works_download_bridge", None)
+        submit_phase_entered = bool(getattr(bridge, "_idents", None))
+        error_lower = str(error or "").lower()
+        if submit_phase_entered or "aria2" in error_lower or "jsonrpc" in error_lower:
+            self._aria2_failure_recorded = True
         self._refresh_env_notice(force=True)
 
     def _explain_download_error(self, error) -> tuple[str, str, t.Callable[[], None] | None]:
@@ -2649,9 +2685,9 @@ class PawchiveInterface(QFrame):
             ),
         )
 
-    # ---- 环境提示：缺依赖时告诉用户"缺什么/影响什么/去哪补" ----
-    #: 提示条自动消失时间：够看清+点「去设置」，又不至于像常驻条一样永远占着。
-    ENV_NOTICE_DURATION_MS = 12000
+    # ---- 环境提示：仅在真实故障时提示修复，惰性待命零打扰 ----
+    #: 真实故障提示条自动消失时间（5s，简洁不挡操作）。
+    ENV_NOTICE_DURATION_MS = 5000
     #: 两次探测的最小间隔：`showEvent` 每次切回页面都会触发，不节流会反复探端口。
     #: 语义是"上次**发起**探测的时间"（不是上次拿到结果的时间）：探测可能卡在引擎锁上
     #: 好几秒，按结果计时会让节流失效，切页时反复压线程池。
@@ -2696,15 +2732,32 @@ class PawchiveInterface(QFrame):
         self._on_env_result(KIND_REDIS, ok)
 
     def _on_env_result(self, kind: str, ok: bool):
-        """工作线程结果回主线程（Signal 排队连接）：落状态 + 只重绘这一条提示。"""
+        """工作线程结果回主线程（Signal 排队连接）：区分惰性待命与真实故障。"""
         self._env_pending.discard(kind)
         ready = bool(ok)
         self._env_values[kind] = ready
-        state = ENV_STATE_READY if ready else ENV_STATE_DOWN
-        self._env_states[kind] = state
-        if kind == KIND_ARIA2 and hasattr(self, "aria2_status_pill"):
-            self.aria2_status_pill.set_state(state)
-        self._render_env_notice(kind, ready)
+        if kind == KIND_ARIA2:
+            if ready:
+                self._aria2_failure_recorded = False
+            state = resolve_aria2_state(
+                ready,
+                last_error=None if ready else aria2_last_error(),
+                local_failed=self._aria2_failure_recorded,
+            )
+            self._env_states[kind] = state
+            if hasattr(self, "aria2_status_pill"):
+                self.aria2_status_pill.set_state(state)
+            if state == ENV_STATE_READY:
+                self._render_env_notice(kind, True)
+            elif state == ENV_STATE_STANDBY:
+                # 正常按需待命：绝不弹出任何错误/警告 InfoBar 打扰浏览。
+                self._close_env_notice(kind)
+            else:
+                self._render_env_notice(kind, False)
+        else:
+            state = ENV_STATE_READY if ready else ENV_STATE_DOWN
+            self._env_states[kind] = state
+            self._render_env_notice(kind, ready)
         if not self._env_pending:
             self._env_probe_timeout.stop()
 
@@ -2750,19 +2803,32 @@ class PawchiveInterface(QFrame):
         if kind == KIND_ARIA2:
             content = qtTrId("pawchive.env.aria2_down")
             level = "WARNING"
+            action_text = qtTrId("pawchive_ux.env.download_settings")
             on_action = self._goto_aria2_settings
         else:
             content = qtTrId("pawchive.env.redis_down")
             level = "INFORMATION"
+            action_text = qtTrId("pawchive.env.go_settings")
             on_action = self._goto_redis_settings
         self._env_notice_bars[kind] = self._show_env_notice(
-            kind, content, level=level, on_action=on_action
+            kind, content, level=level, action_text=action_text, on_action=on_action
         )
         self._place_env_notices()
 
-    def _show_env_notice(self, kind: str, content: str, *, level: str, on_action):
+    def _show_env_notice(
+        self,
+        kind: str,
+        content: str,
+        *,
+        level: str,
+        on_action,
+        action_text: str | None = None,
+    ):
         link = HyperlinkButton(
-            FIF.SETTING, "", qtTrId("pawchive.env.go_settings"), parent=None
+            FIF.SETTING,
+            "",
+            action_text or qtTrId("pawchive.env.go_settings"),
+            parent=None,
         )
         link.clicked.connect(on_action)
         # 关键：用 NONE 而非 BOTTOM_LEFT。BOTTOM_LEFT manager 的 slide 动画与
@@ -2816,6 +2882,107 @@ class PawchiveInterface(QFrame):
             bar.close()
         self._place_env_notices()
 
+    def _on_aria2_pill_clicked(self) -> None:
+        """徽章点击直达动作：正常/待命/忙碌直跳 AriaNg 下载队列，异常态原地异步重试拉起。"""
+        state = self._env_states.get(KIND_ARIA2, self.aria2_status_pill.state)
+        if state == ENV_STATE_DOWN:
+            self._retry_aria2_engine()
+            return
+        self._open_aria2_panel()
+
+    def _open_aria2_panel(self) -> bool:
+        """直达 WebInterface -> AriaNg 下载队列页（并触发引擎异步拉起），绝不误导到静态设置页。"""
+        for candidate in (self.parent_window, self.window()):
+            if candidate is None or candidate is self:
+                continue
+            materialize = getattr(candidate, "_materialize_interface", None)
+            if not callable(materialize):
+                continue
+            web_iface = materialize("web")
+            if web_iface is None:
+                continue
+            open_ariang = getattr(web_iface, "open_ariang_tab", None)
+            if callable(open_ariang):
+                open_ariang()
+                return True
+            switch_parent = getattr(web_iface, "_switch_parent_here", None)
+            if callable(switch_parent):
+                switch_parent()
+            else:
+                switch_to = getattr(candidate, "switchTo", None)
+                if callable(switch_to):
+                    switch_to(web_iface)
+            nav = getattr(candidate, "navigationInterface", None)
+            route_key_for = getattr(candidate, "_route_key_for", None)
+            set_current = getattr(nav, "setCurrentItem", None) if nav is not None else None
+            if callable(set_current) and callable(route_key_for):
+                set_current(route_key_for("web"))
+            show_ariang = getattr(web_iface, "_show_ariang_tab", None)
+            if callable(show_ariang):
+                show_ariang()
+            ensure_async = getattr(web_iface, "_ensure_engine_async", None)
+            if callable(ensure_async):
+                ensure_async()
+            return True
+        return False
+
+    def _retry_aria2_engine(self) -> None:
+        """真实故障态点击徽章：主线程非阻塞异步重试 ``ensure_engine(proxy=get_proxy())``。"""
+        mgr = self._aria2_retry_task_mgr
+        if mgr is None:
+            mgr = self._aria2_retry_task_mgr = AsyncTaskManager(self)
+        if mgr.is_task_running(_PAWCHIVE_ARIA2_RETRY_TASK_ID):
+            return
+        from core.script.aria2.engine import ensure_engine
+        from core.script.aria2.settings import get_proxy
+
+        proxy = get_proxy()
+        if getattr(self, "_env_prober", None) is not None:
+            self._env_prober.invalidate()
+        self._env_probe_timeout.stop()
+        self._env_pending.discard(KIND_ARIA2)
+        self._env_states[KIND_ARIA2] = ENV_STATE_BUSY
+        if hasattr(self, "aria2_status_pill"):
+            self.aria2_status_pill.set_state(ENV_STATE_BUSY)
+        self._close_env_notice(KIND_ARIA2)
+
+        mgr.execute_task(
+            _PAWCHIVE_ARIA2_RETRY_TASK_ID,
+            TaskConfig(
+                task_func=ensure_engine,
+                kwargs={"proxy": proxy},
+                success_callback=self._on_aria2_retry_ok,
+                error_callback=self._on_aria2_retry_failed,
+                tooltip_title="",
+                show_success_info=False,
+                show_error_info=False,
+                show_tooltip=False,
+                tooltip_parent=None,
+            ),
+        )
+
+    def _on_aria2_retry_ok(self, _endpoint=None) -> None:
+        from core.script.aria2.engine import get_engine
+
+        self._aria2_failure_recorded = False
+        clear_fn = getattr(get_engine(), "clear_error", None)
+        if callable(clear_fn):
+            clear_fn()
+        self._env_values[KIND_ARIA2] = True
+        self._env_states[KIND_ARIA2] = ENV_STATE_READY
+        if hasattr(self, "aria2_status_pill"):
+            self.aria2_status_pill.set_state(ENV_STATE_READY)
+        self._render_env_notice(KIND_ARIA2, True)
+
+    def _on_aria2_retry_failed(self, _error=None) -> None:
+        self._aria2_failure_recorded = True
+        self._env_values[KIND_ARIA2] = False
+        self._env_states[KIND_ARIA2] = ENV_STATE_DOWN
+        if hasattr(self, "aria2_status_pill"):
+            self.aria2_status_pill.set_state(ENV_STATE_DOWN)
+        self._env_notice_muted.discard(KIND_ARIA2)
+        self._render_env_notice(KIND_ARIA2, False)
+
     def _goto_aria2_settings(self):
         self._goto_settings_page("aria2")
 
@@ -2823,18 +2990,38 @@ class PawchiveInterface(QFrame):
         self._goto_settings_page("redis")
 
     def _goto_settings_page(self, which: str):
-        """跳到「设置」页（aria2 / redis 都是同一页里的分组卡）；失败退化为 InfoBar 指引。"""
-        win = self.window()
-        for attr in ("_ensure_and_switch", "_nav_click_handler"):
-            fn = getattr(win, attr, None)
-            if not callable(fn):
+        """跳到「设置」页对应子标签（redis -> pawchive，aria2 / network -> general）。"""
+        target_tab = "pawchive" if which == "redis" else "general"
+        for candidate in (self.parent_window, self.window()):
+            if candidate is None or candidate is self:
                 continue
-            try:
-                # ``_nav_click_handler`` 返回闭包；``_ensure_and_switch`` 直接吃 key。
-                fn("settings")() if attr == "_nav_click_handler" else fn("settings")
-                return
-            except Exception:  # noqa: BLE001 - 宿主实现可能不同
+            switched = False
+            setting_iface = None
+            for attr in ("_ensure_and_switch", "_nav_click_handler"):
+                fn = getattr(candidate, attr, None)
+                if not callable(fn):
+                    continue
+                try:
+                    setting_iface = (
+                        fn("settings")() if attr == "_nav_click_handler" else fn("settings")
+                    )
+                    switched = True
+                    break
+                except Exception:  # noqa: BLE001 - 宿主实现可能不同
+                    continue
+            if not switched:
                 continue
+            if setting_iface is None:
+                setting_iface = getattr(candidate, "settingInterface", None)
+            nav = getattr(candidate, "navigationInterface", None)
+            route_key_for = getattr(candidate, "_route_key_for", None)
+            set_current = getattr(nav, "setCurrentItem", None) if nav is not None else None
+            if callable(set_current) and callable(route_key_for):
+                set_current(route_key_for("settings"))
+            switch_subtab = getattr(setting_iface, "_switch_setting_page", None)
+            if callable(switch_subtab):
+                switch_subtab(target_tab)
+            return
         InfoBar.info(
             title="",
             content=qtTrId("pawchive.env.go_settings_hint"),
@@ -2985,7 +3172,7 @@ class PawchiveInterface(QFrame):
         self.tip_line.setTextFormat(Qt.TextFormat.RichText)
         self.tip_line.setObjectName("PawchiveTipLine")
         self.aria2_status_pill = _Aria2StatusPill(self.title_block)
-        self.aria2_status_pill.clicked.connect(self._goto_aria2_settings)
+        self.aria2_status_pill.clicked.connect(self._on_aria2_pill_clicked)
         title_block_layout.addWidget(self.title_label)
         title_block_layout.addWidget(self.tip_line, 1)
         title_block_layout.addWidget(self.aria2_status_pill, 0, Qt.AlignmentFlag.AlignVCenter)

@@ -433,9 +433,9 @@ pawchive:
     nothing_selected: 请先选择要下载的图片
     selected_count: 下载 {count} 张
   env:
-    aria2_down: 下载引擎（aria2）未运行：浏览、勾选、看大图都正常，点「下载」时会自动拉起引擎；若一直失败请到设置页检查 aria2 路径与端口。
+    aria2_down: Aria2 下载引擎启动异常：点击顶栏徽章可重试拉起，或检查下载代理设置。
     go_settings: 去设置
-    go_settings_hint: 请到左侧「设置」页检查 aria2 / redis 配置。
+    go_settings_hint: 请到左侧「设置」页检查下载代理或 Redis 配置。
     redis_down: 外部工具 redis 未运行：只影响命令行脚本的队列，本页的浏览与下载都不受影响。
   error:
     blocked: 站点拒绝了请求（UA 或限速）。请检查下载配置：每秒不超过 1 次、并发不超过 5。
@@ -735,9 +735,14 @@ settings_ux:
 pawchive_ux:
   env:
     aria2_busy: Aria2 忙碌中（下载持锁）
-    aria2_busy_hint: 后台下载正在持有 Aria2 引擎锁，探测结果返回后将自动恢复就绪态。
-    aria2_not_ready: Aria2 未就绪
+    aria2_busy_hint: 后台下载正在持有 Aria2 引擎锁；点击直达 AriaNg 下载队列
+    aria2_down_hint: Aria2 启动失败；点击重试拉起引擎
+    aria2_not_ready: Aria2 异常
     aria2_ready: Aria2 就绪
+    aria2_ready_hint: 点击打开 AriaNg 下载队列
+    aria2_standby: Aria2 按需待命
+    aria2_standby_hint: 点「下载」时自动拉起；点击直达 AriaNg 下载队列
+    download_settings: 下载设置
   favorites:
     new_badge: 新帖
     new_posts_only: 仅看有新帖

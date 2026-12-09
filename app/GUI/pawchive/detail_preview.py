@@ -981,6 +981,7 @@ class PawchiveViewerController(QtCore.QObject):
             submitted, failed, errors = int(result[0]), int(result[1]), str(result[2])
         if submitted > 0:
             self._apply_downloaded(identity_key)
+            self._notify_host_download_outcome(ok=True)
             return
         self._on_download_failed(identity_key, errors or "submit failed")
 
@@ -989,6 +990,7 @@ class PawchiveViewerController(QtCore.QObject):
             return
         self.viewer.set_download_pending(False)
         text = str(message or "")
+        self._notify_host_download_outcome(ok=False, message=text)
         if "403" in text or "blocked" in text.lower():
             self.viewer.show_blocked_hint()
             return
@@ -997,6 +999,25 @@ class PawchiveViewerController(QtCore.QObject):
                 error=text.splitlines()[0] if text else ""
             )
         )
+
+    def _notify_host_download_outcome(self, *, ok: bool, message: str = "") -> None:
+        """同步顶栏 Aria2 徽章：浮窗单图惰性拉起引擎完成后立刻刷绿。"""
+        node = self._tab or self.parent()
+        visited = 0
+        while node is not None and visited < 10:
+            visited += 1
+            refresh = getattr(node, "_refresh_env_notice", None)
+            if callable(refresh):
+                if ok:
+                    node._aria2_failure_recorded = False
+                else:
+                    lowered = message.lower()
+                    if "aria2" in lowered or "jsonrpc" in lowered or "submit failed" in lowered:
+                        node._aria2_failure_recorded = True
+                refresh(force=True)
+                return
+            parent_fn = getattr(node, "parentWidget", None) or getattr(node, "parent", None)
+            node = parent_fn() if callable(parent_fn) else None
 
     def _apply_downloaded(self, identity_key: str) -> None:
         """下载完成回灌：浮窗按钮置灰 + 网格账本置灰（键走 CardKey，不碰选中集）。"""

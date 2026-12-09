@@ -433,9 +433,9 @@ pawchive:
     nothing_selected: Select images first
     selected_count: Download {count}
   env:
-    aria2_down: 'Download engine (aria2) is not running: browsing, selecting and previewing still work; the engine starts automatically when you click Download. If it keeps failing, check the aria2 path and port in Settings.'
+    aria2_down: 'Aria2 download engine failed to start: click the header badge to retry, or check download proxy settings.'
     go_settings: Open settings
-    go_settings_hint: Check the aria2 / redis configuration in Settings.
+    go_settings_hint: Check the download proxy or Redis configuration in Settings.
     redis_down: 'External redis is not running: this only affects the command-line script queue; browsing and downloading on this page are unaffected.'
   error:
     blocked: Site rejected the request (UA or rate limit).
@@ -735,9 +735,14 @@ settings_ux:
 pawchive_ux:
   env:
     aria2_busy: Aria2 busy (download lock held)
-    aria2_busy_hint: Background downloads are holding the Aria2 engine lock; status will update automatically once the probe returns.
-    aria2_not_ready: Aria2 not ready
+    aria2_busy_hint: Background downloads hold the Aria2 lock; click to open AriaNg download queue
+    aria2_down_hint: Aria2 failed to start; click to retry starting the engine
+    aria2_not_ready: Aria2 Error
     aria2_ready: Aria2 ready
+    aria2_ready_hint: Click to open AriaNg download queue
+    aria2_standby: Aria2 Standby
+    aria2_standby_hint: Starts automatically on download; click to open AriaNg download queue
+    download_settings: Download settings
   favorites:
     new_badge: NEW
     new_posts_only: New posts only
