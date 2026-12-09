@@ -467,6 +467,7 @@ pawchive:
     empty_post: No attachments
     expand_post: Show {count} more
     loading_more: Loading more…
+    open_post_dir: Click to open this post's download folder
     post_meta: '{published} · {count} images'
     select_visible: Select visible
     sort_newest: Newest

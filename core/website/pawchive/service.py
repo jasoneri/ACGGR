@@ -345,11 +345,235 @@ def _published_date(published: str) -> str:
         return head[:10] or "unknown"
 
 
-def _sanitize_title(title: str) -> str:
-    """旧链两步：``sanitize_for_path`` → ``.strip().rstrip(" .")``。"""
+def _sanitize_path_segment(text: str) -> str:
+    """Normalize a single filesystem path segment (sanitize illegal chars + strip trailing `` .``)."""
     from core.core import sanitize_for_path
 
-    return sanitize_for_path(str(title or "")).strip().rstrip(" .")
+    return sanitize_for_path(str(text or "")).strip().rstrip(" .")
+
+
+def _sanitize_title(title: str) -> str:
+    """旧链两步：``sanitize_for_path`` → ``.strip().rstrip(" .")``。"""
+    return _sanitize_path_segment(title)
+
+
+def format_author_dir_name(
+    *,
+    service: str,
+    author_name: str = "",
+    creator_id: str = "",
+) -> str:
+    """Canonical ``<author_or_id>_<service>`` folder name used by both downloads and folder opener."""
+    clean_service = str(service or "").strip()
+    raw_owner = str(author_name or "").strip() or str(creator_id or "").strip()
+    if not raw_owner or not clean_service:
+        return ""
+    return _sanitize_path_segment(f"{raw_owner}_{clean_service}")
+
+
+def format_post_dir_name(*, title: str = "", published: str = "") -> str:
+    """Canonical ``[<published_date>]<sanitized_title>`` subfolder name for a post."""
+    return f"[{_published_date(published)}]{_sanitize_title(title)}"
+
+
+def build_post_target_dir(
+    save_path: Path | str,
+    *,
+    service: str,
+    title: str = "",
+    published: str = "",
+    author_name: str = "",
+    creator_id: str = "",
+) -> Path:
+    """Single source of truth for a post's download target directory."""
+    base = save_path if isinstance(save_path, Path) else Path(save_path)
+    user_service = format_author_dir_name(
+        service=service,
+        author_name=author_name,
+        creator_id=creator_id,
+    )
+    post_folder = format_post_dir_name(title=title, published=published)
+    return base.joinpath(user_service, post_folder)
+
+
+def _safe_relative_subpath(base: Path, rel: str) -> Path | None:
+    """Join ``rel`` under ``base`` only if ``rel`` is a safe relative subpath inside ``base``."""
+    text = str(rel or "")
+    if not text or text in (".", "..") or text.startswith(("/", "\\")):
+        return None
+    rel_path = Path(text)
+    if rel_path.drive or rel_path.is_absolute() or ".." in rel_path.parts:
+        return None
+    candidate = base.joinpath(rel_path)
+    if not candidate.is_relative_to(base):
+        return None
+    return candidate
+
+
+def _is_existing_dir(path: Path | None) -> bool:
+    if path is None:
+        return False
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def author_dir_candidates(
+    *,
+    service: str,
+    author_name: str = "",
+    creator_id: str = "",
+    extra_names: Iterable[str] = (),
+) -> tuple[str, ...]:
+    """Ordered, deduplicated candidate ``<owner>_<service>`` folder names for existing-dir lookup.
+
+    Covers canonical sanitized ``<author_name>_<service>``, pre-stripped owner variants,
+    Windows trailing-dot/space normalized variants, legacy unsanitized/unstripped names,
+    any ``extra_names`` (e.g. ``post.creator_name``), and ``<creator_id>_<service>`` fallback
+    for downloads submitted when ``creator_name`` was empty.
+    """
+    from core.core import sanitize_for_path
+
+    raw_service = str(service or "")
+    clean_service = raw_service.strip()
+    if not clean_service:
+        return ()
+
+    sanitized_service = _sanitize_path_segment(clean_service)
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(name: str) -> None:
+        if not name or name in (".", "..") or name.startswith(("/", "\\")):
+            return
+        rel = Path(name)
+        if rel.drive or rel.is_absolute() or ".." in rel.parts:
+            return
+        if name not in seen:
+            seen.add(name)
+            candidates.append(name)
+
+    tokens = [author_name, *(extra_names or ()), creator_id]
+    for token in tokens:
+        raw_tok = str(token or "")
+        clean_tok = raw_tok.strip()
+        if not clean_tok:
+            continue
+        # 1. Canonical sanitized combined folder name (matches _target_dir).
+        _add(format_author_dir_name(service=clean_service, author_name=clean_tok))
+        # 2. Owner segment sanitized/stripped before joining `_{service}` (e.g. "Alice. " -> "Alice_fanbox").
+        sanitized_owner = _sanitize_path_segment(clean_tok)
+        if sanitized_owner and sanitized_service:
+            _add(f"{sanitized_owner}_{sanitized_service}".strip().rstrip(" ."))
+        trimmed_owner = clean_tok.rstrip(" .")
+        if trimmed_owner:
+            _add(_sanitize_path_segment(f"{trimmed_owner}_{clean_service}"))
+            _add(f"{trimmed_owner}_{clean_service}".rstrip(" ."))
+        # 3. Sanitized without rstrip + raw stripped variants.
+        _add(sanitize_for_path(f"{clean_tok}_{clean_service}"))
+        _add(f"{clean_tok}_{clean_service}".rstrip(" ."))
+        _add(f"{clean_tok}_{clean_service}")
+        # 4. Legacy unstripped variants (older _target_dir did not .strip() creator_name/service).
+        if raw_tok != clean_tok or raw_service != clean_service:
+            _add(_sanitize_path_segment(f"{raw_tok}_{raw_service}"))
+            _add(sanitize_for_path(f"{raw_tok}_{raw_service}"))
+            _add(f"{raw_tok}_{raw_service}".rstrip(" ."))
+            _add(f"{raw_tok}_{raw_service}")
+
+    return tuple(candidates)
+
+
+def resolve_existing_author_dir(
+    save_path: Path | str,
+    *,
+    service: str,
+    author_name: str = "",
+    creator_id: str = "",
+    extra_names: Iterable[str] = (),
+) -> Path | None:
+    """Read-only lookup for an author's existing download folder under ``save_path``.
+
+    Never creates directories (§6.0d read-path discipline). Returns ``None`` if no
+    matching author folder exists on disk.
+    """
+    base = save_path if isinstance(save_path, Path) else Path(save_path)
+    if not _is_existing_dir(base):
+        return None
+    for name in author_dir_candidates(
+        service=service,
+        author_name=author_name,
+        creator_id=creator_id,
+        extra_names=extra_names,
+    ):
+        candidate = _safe_relative_subpath(base, name)
+        if _is_existing_dir(candidate):
+            return candidate
+    return None
+
+
+def resolve_existing_post_dir(
+    save_path: Path | str,
+    *,
+    service: str,
+    post_id: str = "",
+    title: str = "",
+    published: str = "",
+    author_name: str = "",
+    creator_id: str = "",
+    extra_names: Iterable[str] = (),
+) -> Path | None:
+    """Read-only lookup for a post's downloaded folder ``[<published>]<sanitized_title>``.
+
+    Searches across all existing candidate author folders for this creator (so posts
+    downloaded under ``<creator_id>_<service>`` are still found even if ``<author_name>_<service>``
+    was created later), falling back cleanly to the primary existing author folder if only
+    the author folder exists on disk, or ``None`` if neither exists.
+    """
+    from core.core import sanitize_for_path
+
+    _ = post_id  # reserved for future post-id directory schemes / caller symmetry
+    base = save_path if isinstance(save_path, Path) else Path(save_path)
+    if not _is_existing_dir(base):
+        return None
+
+    existing_author_dirs: list[Path] = []
+    seen_dirs: set[Path] = set()
+    for name in author_dir_candidates(
+        service=service,
+        author_name=author_name,
+        creator_id=creator_id,
+        extra_names=extra_names,
+    ):
+        candidate = _safe_relative_subpath(base, name)
+        if _is_existing_dir(candidate) and candidate not in seen_dirs:
+            seen_dirs.add(candidate)
+            existing_author_dirs.append(candidate)
+
+    if not existing_author_dirs:
+        return None
+
+    pub = _published_date(published)
+    raw_title = str(title or "")
+    post_candidates = list(
+        dict.fromkeys(
+            c
+            for c in (
+                format_post_dir_name(title=raw_title, published=published),
+                f"[{pub}]{sanitize_for_path(raw_title)}".rstrip(" ."),
+                f"[{pub}]{raw_title.strip()}".rstrip(" ."),
+            )
+            if c
+        )
+    )
+
+    for author_dir in existing_author_dirs:
+        for post_folder in post_candidates:
+            post_dir = _safe_relative_subpath(author_dir, post_folder)
+            if _is_existing_dir(post_dir):
+                return post_dir
+
+    return existing_author_dirs[0]
 
 
 class _SubmitThrottle:
@@ -747,10 +971,14 @@ class PawchiveService:
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
     def _target_dir(self, post: PawchivePost) -> Path:
-        published = _published_date(post.published)
-        title = _sanitize_title(post.title)
-        user_service = f"{post.creator_name or post.creator_id}_{post.service}"
-        return self._config.save_path.joinpath(user_service, f"[{published}]{title}")
+        return build_post_target_dir(
+            self._config.save_path,
+            service=post.service,
+            title=post.title,
+            published=post.published,
+            author_name=post.creator_name,
+            creator_id=post.creator_id,
+        )
 
     def _name_counts(self, post: PawchivePost) -> dict[str, int]:
         counts: dict[str, int] = {}

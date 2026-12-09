@@ -1640,9 +1640,17 @@ class _GridDownloadBridge(QObject):
 class PawchiveInterface(QFrame):
     """Pawchive界面Widget类"""
 
-    def __init__(self, parent=None, *, creator_update_store: CreatorUpdateStore | None = None):
+    def __init__(
+        self,
+        parent=None,
+        *,
+        creator_update_store: CreatorUpdateStore | None = None,
+        folder_opener: t.Callable[[p.Path], None] | None = None,
+    ):
         super().__init__(parent=parent)
         self.parent_window = parent
+        self._folder_opener: t.Callable[[p.Path], None] | None = folder_opener
+        self._open_dir_task_seq = 0
         self.table_inited = False
         self.table_window: PawchiveTableView | None = None
         self.works_bar: PawchiveTabsBar | None = None
@@ -2067,6 +2075,7 @@ class PawchiveInterface(QFrame):
                     return await service.list_posts(
                         creator_id=_tab.creator_id,
                         service=_tab.service,
+                        creator_name=_tab.author_name,
                         offset=_offset,
                     )
                 finally:
@@ -2226,6 +2235,9 @@ class PawchiveInterface(QFrame):
         except ImportError:
             return
         # 分组：``plan_items`` 是帖级入口（一次 detail 换整帖的项）。
+        import dataclasses as _dc
+
+        tab_author = str(getattr(tab, "author_name", "") or "").strip()
         by_post: t.Dict[str, t.List[str]] = {}
         posts: t.Dict[str, t.Any] = {}
         for key in keys:
@@ -2234,6 +2246,13 @@ class PawchiveInterface(QFrame):
             post = getattr(item, "post", None)
             if post is None:
                 continue
+            if (
+                tab_author
+                and _dc.is_dataclass(post)
+                and hasattr(post, "creator_name")
+                and not str(getattr(post, "creator_name", "") or "").strip()
+            ):
+                post = _dc.replace(post, creator_name=tab_author)
             post_id = str(key[0])
             posts.setdefault(post_id, post)
             by_post.setdefault(post_id, []).append(str(key[1]))
@@ -2342,10 +2361,16 @@ class PawchiveInterface(QFrame):
         tab.set_download_activity(active=0, failed=failed_count)
         if submitted:
             self._aria2_failure_recorded = False
+            first_disk = str(getattr(submitted[0], "disk_path", "") or "").strip()
+            if first_disk:
+                author_dir_name = p.Path(first_disk).parent.parent.name
+                if author_dir_name:
+                    tab._last_download_dir_name = author_dir_name
             done_keys = [idents[s.identity_key] for s in submitted if s.identity_key in idents]
             if done_keys:
                 # 单个入口回灌：``apply_downloaded`` 内部按新增键计数并刷组头。
                 tab.apply_downloaded(done_keys)
+            self._refresh_open_btn_hint()
             InfoBar.success(
                 title="",
                 content=qtTrId("pawchive.grid.downloaded_progress").format(
@@ -2481,6 +2506,9 @@ class PawchiveInterface(QFrame):
         tab.clear_error()
         # 刷新时机 1（06 §2.4.1）：每页一次批量查已下载，喂 grid.apply_downloaded。
         self._backfill_downloaded(tab, groups)
+        refresh_hint = getattr(self, "_refresh_open_btn_hint", None)
+        if callable(refresh_hint):
+            refresh_hint()
         # 时间范围选择还在补页：新到的帖子先选中，再判断要不要继续翻。
         if getattr(tab, "_date_range", None):
             self._select_loaded_range(tab)
@@ -3346,6 +3374,7 @@ class PawchiveInterface(QFrame):
         self.works_bar.request_close.connect(self.works_bar.close_current)
         self.works_bar.active_tab_changed.connect(self._on_works_active_tab_changed)
         self.works_bar.tab_activated.connect(self._on_tab_bar_clicked)
+        self.works_bar.open_post_dir_requested.connect(self._on_open_post_dir_requested)
         self._install_tab_context_menu()
 
         self.content_stack.addWidget(self.table_window)
@@ -3409,8 +3438,70 @@ class PawchiveInterface(QFrame):
         raw = str(section.get("sv_path") or "").strip()
         return p.Path(raw) if raw else p.Path(DEFAULT_PAWCHIVE_SAVE_PATH)
 
+    @staticmethod
+    def _tab_author_context(tab) -> tuple[str, str, str, tuple[str, ...]]:
+        """Extract ``(service, author_name, creator_id, extra_names)`` from an L2 works tab."""
+        if tab is None:
+            return ("", "", "", ())
+        raw_author = str(getattr(tab, "author_name", "") or "")
+        author_name = raw_author.strip()
+        creator_id = str(
+            getattr(tab, "creator_id", "") or getattr(tab, "author_id", "") or ""
+        ).strip()
+        service = str(getattr(tab, "service", "") or "").strip()
+        extra: list[str] = []
+        if raw_author and raw_author != author_name:
+            extra.append(raw_author)
+
+        groups = (
+            getattr(tab, "_raw_groups", None)
+            or getattr(tab, "_loaded_groups", None)
+            or getattr(getattr(tab, "grid", None), "_post_groups", None)
+            or ()
+        )
+        for grp in groups:
+            grp_creator = str(getattr(grp, "creator_name", "") or "")
+            if grp_creator.strip():
+                extra.append(grp_creator)
+            items = getattr(grp, "items", None) or ()
+            if not items:
+                continue
+            post = getattr(items[0], "post", None)
+            if post is None:
+                continue
+            p_name = str(getattr(post, "creator_name", "") or "")
+            if p_name.strip():
+                extra.append(p_name)
+            p_cid = str(
+                getattr(post, "creator_id", "") or getattr(post, "user", "") or ""
+            ).strip()
+            if p_cid:
+                if not creator_id:
+                    creator_id = p_cid
+                elif p_cid != creator_id:
+                    extra.append(p_cid)
+            p_svc = str(getattr(post, "service", "") or "").strip()
+            if p_svc and not service:
+                service = p_svc
+
+        dedup_extra = tuple(
+            dict.fromkeys(
+                name
+                for name in extra
+                if name and name.strip() not in ("", author_name, creator_id)
+                or (name != name.strip() and name.strip())
+            )
+        )
+        return (service, author_name, creator_id, dedup_extra)
+
     def _active_tab_save_dir(self) -> p.Path | None:
         """L2 下当前作者 tab 的落盘目录 ``<save>/<作者名或id>_<service>``；不在 L2/目录不存在返回 None。"""
+        from core.website.pawchive.service import (
+            _is_existing_dir,
+            _safe_relative_subpath,
+            resolve_existing_author_dir,
+        )
+
         stack = getattr(self, "content_stack", None)
         works_bar = self.works_bar
         if stack is None or works_bar is None or stack.currentWidget() is not works_bar:
@@ -3418,22 +3509,97 @@ class PawchiveInterface(QFrame):
         tab = works_bar.active_tab()
         if tab is None:
             return None
-        author_name = str(getattr(tab, "author_name", "") or "").strip()
-        creator_id = str(getattr(tab, "creator_id", "") or "").strip()
-        service = str(getattr(tab, "service", "") or "").strip()
-        folder = author_name or creator_id
-        if not (folder and service):
-            return None
         base_path = self._pawchive_save_path()
-        for name in dict.fromkeys((f"{folder}_{service}", sanitize_for_path(f"{folder}_{service}"))):
-            candidate = base_path / name
-            if candidate.is_dir():
-                return candidate
+        service, author_name, creator_id, extra_names = self._tab_author_context(tab)
+        resolved = resolve_existing_author_dir(
+            base_path,
+            service=service,
+            author_name=author_name,
+            creator_id=creator_id,
+            extra_names=extra_names,
+        )
+        if resolved is not None:
+            return resolved
+        last_dir_name = str(getattr(tab, "_last_download_dir_name", "") or "").strip()
+        if last_dir_name and _is_existing_dir(base_path):
+            last_candidate = _safe_relative_subpath(base_path, last_dir_name)
+            if _is_existing_dir(last_candidate):
+                return last_candidate
         return None
 
     def _resolved_open_save_dir(self) -> p.Path:
         """openBtn 目标：当前作者目录优先，缺省回落到默认保存目录。"""
         return self._active_tab_save_dir() or self._pawchive_save_path()
+
+    def _resolve_post_open_dir(self, group, *, tab=None) -> tuple[p.Path | None, p.Path]:
+        """Pure path-resolution seam for clicking a post's ``已下载 N/M`` badge.
+
+        Returns ``(existing_dir_or_none, expected_post_dir)`` without touching the filesystem
+        write path or spawning any folder opener.
+        """
+        from core.website.pawchive.service import (
+            build_post_target_dir,
+            resolve_existing_post_dir,
+        )
+
+        if tab is None and self.works_bar is not None:
+            tab = self.works_bar.active_tab()
+        base_path = self._pawchive_save_path()
+        tab_service, tab_author, tab_cid, tab_extra = self._tab_author_context(tab)
+
+        post_id = str(getattr(group, "post_id", "") or "")
+        title = str(getattr(group, "title", "") or "")
+        published = str(getattr(group, "published", "") or "")
+        items = list(getattr(group, "items", None) or ())
+        first_post = getattr(items[0], "post", None) if items else None
+        post_author = ""
+        post_cid = ""
+        post_service = ""
+        if first_post is not None:
+            if not post_id:
+                post_id = str(getattr(first_post, "post_id", "") or "")
+            if not title:
+                title = str(getattr(first_post, "title", "") or "")
+            if not published:
+                published = str(getattr(first_post, "published", "") or "")
+            post_author = str(getattr(first_post, "creator_name", "") or "")
+            post_cid = str(
+                getattr(first_post, "creator_id", "")
+                or getattr(first_post, "user", "")
+                or ""
+            ).strip()
+            post_service = str(getattr(first_post, "service", "") or "").strip()
+
+        service = tab_service or post_service
+        author_name = tab_author or post_author.strip()
+        creator_id = tab_cid or post_cid
+        extra_list = [name for name in (post_author, *tab_extra) if str(name or "").strip()]
+        if post_cid and post_cid != creator_id:
+            extra_list.append(post_cid)
+        extra_names = tuple(dict.fromkeys(extra_list))
+
+        resolved = resolve_existing_post_dir(
+            base_path,
+            service=service,
+            post_id=post_id,
+            title=title,
+            published=published,
+            author_name=author_name,
+            creator_id=creator_id,
+            extra_names=extra_names,
+        )
+        if (author_name or creator_id) and service:
+            expected = build_post_target_dir(
+                base_path,
+                service=service,
+                title=title,
+                published=published,
+                author_name=author_name,
+                creator_id=creator_id,
+            )
+        else:
+            expected = base_path
+        return (resolved, expected)
 
     def _set_download_ring(self, busy: bool, *, done: int = 0, total: int = 0) -> None:
         """批量下载环：busy 时 download_btn → 双环（底环=完成比例），徽标让位不盖在环上。"""
@@ -3461,25 +3627,44 @@ class PawchiveInterface(QFrame):
         except Exception:  # noqa: BLE001
             self.openBtn.setToolTip(label)
 
-    def _open_save_dir(self) -> None:
-        path = self._resolved_open_save_dir()
-        if not path.is_dir():
+    def _invoke_folder_opener(self, path: p.Path) -> None:
+        """Thin execution shell for opening a local directory (injectable for zero-side-effect tests)."""
+        opener = getattr(self, "_folder_opener", None)
+        target = p.Path(path)
+        if callable(opener):
+            opener(target)
+            return
+        curr_os.open_folder(target)
+
+    def _open_existing_dir(
+        self,
+        path: p.Path | None,
+        *,
+        missing_hint_path: p.Path | None = None,
+    ) -> bool:
+        if path is None or not path.is_dir():
+            shown = missing_hint_path if missing_hint_path is not None else (
+                path if path is not None else self._pawchive_save_path()
+            )
             InfoBar.warning(
                 title="",
-                content=qtTrId("pawchive.open_save_dir.missing").format(path=str(path)),
+                content=qtTrId("pawchive.open_save_dir.missing").format(path=str(shown)),
                 orient=Qt.Horizontal,
                 position=InfoBarPosition.TOP,
                 duration=6000,
                 parent=self,
             )
-            return
-        if self._table_task_mgr is None:
+            return False
+        custom_opener = getattr(self, "_folder_opener", None)
+        task_mgr = getattr(self, "_table_task_mgr", None)
+        if task_mgr is None or callable(custom_opener):
             self._open_folder_sync(path)
-            return
-        self._table_task_mgr.execute_task(
-            "pawchive_open_save_dir",
+            return True
+        self._open_dir_task_seq = int(getattr(self, "_open_dir_task_seq", 0)) + 1
+        task_mgr.execute_task(
+            f"pawchive_open_save_dir_{self._open_dir_task_seq}",
             TaskConfig(
-                task_func=lambda _p=path: curr_os.open_folder(_p),
+                task_func=lambda _p=path: self._invoke_folder_opener(_p),
                 success_callback=None,
                 error_callback=self._on_open_dir_failed,
                 show_success_info=False,
@@ -3487,10 +3672,25 @@ class PawchiveInterface(QFrame):
                 show_tooltip=False,
             ),
         )
+        return True
+
+    def _open_save_dir(self) -> None:
+        path = self._resolved_open_save_dir()
+        self._open_existing_dir(path if path.is_dir() else None, missing_hint_path=path)
+
+    def _on_open_post_dir_requested(self, tab_or_group, group=None) -> bool:
+        if group is None:
+            tab = self.works_bar.active_tab() if self.works_bar is not None else None
+            target_group = tab_or_group
+        else:
+            tab = tab_or_group
+            target_group = group
+        resolved, expected = self._resolve_post_open_dir(target_group, tab=tab)
+        return self._open_existing_dir(resolved, missing_hint_path=expected)
 
     def _open_folder_sync(self, path) -> None:
         try:
-            curr_os.open_folder(path)
+            self._invoke_folder_opener(path)
         except OSError as exc:
             self._on_open_dir_failed(str(exc))
 

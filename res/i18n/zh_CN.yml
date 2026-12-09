@@ -467,6 +467,7 @@ pawchive:
     empty_post: 无附件
     expand_post: 展开剩余 {count} 张
     loading_more: 正在加载更多…
+    open_post_dir: 点击打开该帖保存目录
     post_meta: '{published} · {count} 张'
     select_visible: 全选本页可见
     sort_newest: 最新

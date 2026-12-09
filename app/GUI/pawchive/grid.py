@@ -14,8 +14,8 @@ import typing as t
 from dataclasses import dataclass, field
 
 from PySide6 import QtCore
-from PySide6.QtCore import Qt, Signal, qtTrId
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPixmap
+from PySide6.QtCore import QRectF, Qt, Signal, qtTrId
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -43,7 +43,9 @@ from qfluentwidgets import (
     TransparentPushButton,
     TransparentToolButton,
     getFont,
+    isDarkTheme,
     setCustomStyleSheet,
+    themeColor,
 )
 
 from ui.qfluent import MonkeyPatch as FluentMonkeyPatch
@@ -73,6 +75,7 @@ _GRID_I18N_KEYS = (
     "pawchive.grid.empty_post",
     "pawchive.grid.expand_post",
     "pawchive.grid.loading_more",
+    "pawchive.grid.open_post_dir",
     "pawchive.grid.post_meta",
     "pawchive.post.detail",
     "pawchive.post.non_previewable",
@@ -191,6 +194,111 @@ class PawchiveGroupCheck(CheckBox):
         self.select_requested.emit(set(self._selectable), checked)
 
 
+class PawchiveClickableCountBadge(InfoBadge):
+    """Clickable ``已下载 N/M`` pill badge in a post header that opens its download folder."""
+
+    clicked = Signal()
+
+    _LIGHT_BG = QColor("#52525b")
+    _LIGHT_HOVER_BG = QColor("#3f3f46")
+    _LIGHT_PRESSED_BG = QColor("#27272a")
+    _DARK_BG = QColor("#3f3f46")
+    _DARK_HOVER_BG = QColor("#52525b")
+    _DARK_PRESSED_BG = QColor("#63636e")
+
+    def __init__(
+        self,
+        text: str = "",
+        *,
+        light_bg: t.Optional[QColor] = None,
+        dark_bg: t.Optional[QColor] = None,
+        parent: t.Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self._hovered = False
+        self._pressed = False
+        self.setCustomBackgroundColor(
+            QColor(light_bg) if light_bg is not None else QColor(self._LIGHT_BG),
+            QColor(dark_bg) if dark_bg is not None else QColor(self._DARK_BG),
+        )
+        # Upstream InfoBadge enables WA_TransparentForMouseEvents by default; clear it so
+        # clicks, hand cursor, hover feedback, and tooltips work natively.
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        if text:
+            self.setText(text)
+
+    @property
+    def is_hovered(self) -> bool:
+        return self._hovered
+
+    def set_hovered(self, hovered: bool) -> None:
+        """Toggle hover visual state without changing widget geometry."""
+        hovered = bool(hovered)
+        if self._hovered != hovered:
+            self._hovered = hovered
+            self.update()
+
+    def _backgroundColor(self) -> QColor:
+        dark = isDarkTheme()
+        if self._pressed:
+            return QColor(self._DARK_PRESSED_BG if dark else self._LIGHT_PRESSED_BG)
+        if self._hovered:
+            return QColor(self._DARK_HOVER_BG if dark else self._LIGHT_HOVER_BG)
+        return super()._backgroundColor()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not (self._hovered or self._pressed):
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        dark = isDarkTheme()
+        border_color = QColor(themeColor())
+        if not border_color.isValid():
+            border_color = QColor("#a1a1aa" if dark else "#71717a")
+        border_color.setAlpha(210 if dark else 190)
+        painter.setPen(QPen(border_color, 1.25))
+        rect = QRectF(self.rect()).adjusted(0.75, 0.75, -0.75, -0.75)
+        radius = rect.height() / 2.0
+        painter.drawRoundedRect(rect, radius, radius)
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self._pressed = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.isEnabled():
+            self._pressed = True
+            self.update()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+        self._pressed = False
+        self.update()
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self.isEnabled()
+            and self.rect().contains(pos)
+        ):
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
 class PawchivePostGroupBox(QFrame):
     """一个帖分组：帖头横跨整行 + 内层瀑布流布局。"""
 
@@ -199,6 +307,8 @@ class PawchivePostGroupBox(QFrame):
     download_requested = Signal(object)  # (set[CardKey])
     #: 帖内容浮窗：携带本组与锚点按钮，由 tab 复用同一个 textBrowser 展示。
     detail_requested = Signal(object, object)  # (PawchivePostGroup, QWidget)
+    #: 点击组头「已下载 N/M」徽标 → 打开本帖对应落盘目录。
+    open_post_dir_requested = Signal(object)  # (PawchivePostGroup)
     #: 组右列不可预览资产的勾选变化 → (CardKey, checked)。
     asset_toggled = Signal(object, bool)
     #: 组内有卡因缩略图宽高比改变而换了高度：整页需要重排瀑布流。
@@ -335,15 +445,19 @@ class PawchivePostGroupBox(QFrame):
         self.expand_btn.clicked.connect(self._on_expand_clicked)
         row.addWidget(self.expand_btn)
 
-        # 「已下 N/M」只归已下载计数，不喂选中数。
-        self.count_label = InfoBadge.custom(
-            "", QColor("#52525b"), QColor("#3f3f46"), parent=header
-        )
+        # 「已下 N/M」只归已下载计数，不喂选中数；点击打开该帖保存目录。
+        self.count_label = PawchiveClickableCountBadge(parent=header)
         self.count_label.setObjectName("PawchiveGroupCount")
         setCustomStyleSheet(
             self.count_label,
             "InfoBadge#PawchiveGroupCount { color: #ffffff; font-weight: 600; }",
             "InfoBadge#PawchiveGroupCount { color: #fafafa; font-weight: 600; }",
+        )
+        self.count_label.setToolTip(
+            _tr_or("pawchive.grid.open_post_dir", "Click to open this post's download folder")
+        )
+        self.count_label.clicked.connect(
+            lambda: self.open_post_dir_requested.emit(self.group)
         )
         self.count_label.setVisible(False)
         row.addWidget(self.count_label)
@@ -561,6 +675,9 @@ class PawchivePostGroupBox(QFrame):
                 done=hits, total=total
             )
         )
+        self.count_label.setToolTip(
+            _tr_or("pawchive.grid.open_post_dir", "Click to open this post's download folder")
+        )
         self.count_label.adjustSize()
         self.count_label.setVisible(True)
 
@@ -618,6 +735,8 @@ class PawchiveGridWidget(QFrame):
     retry_card_requested = Signal(object)  # (CardKey)，06 消费
     #: 帖头「详情」→ (PawchivePostGroup, anchor QWidget)；tab 复用同一个 textBrowser。
     group_detail_requested = Signal(object, object)
+    #: 帖头「已下载 N/M」徽标点击 → (PawchivePostGroup)。
+    open_post_dir_requested = Signal(object)
 
     def __init__(
         self,
@@ -1078,6 +1197,7 @@ class PawchiveGridWidget(QFrame):
         box.layout_dirty.connect(self._schedule_reflow)
         box.asset_toggled.connect(self._on_asset_toggled)
         box.detail_requested.connect(self.group_detail_requested.emit)
+        box.open_post_dir_requested.connect(self.open_post_dir_requested.emit)
         return box
 
     def _schedule_reflow(self) -> None:
@@ -1638,6 +1758,7 @@ def _missing_fetcher(url: str) -> bytes:
 
 __all__ = [
     "COLLAPSED_LIMIT",
+    "PawchiveClickableCountBadge",
     "PawchiveGridState",
     "PawchiveGridWidget",
     "PawchiveGroupCheck",

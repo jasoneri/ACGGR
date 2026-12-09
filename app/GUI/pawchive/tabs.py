@@ -426,6 +426,8 @@ class PawchiveGridTab(QFrame):
     date_range_requested = Signal(object, object)
     #: 本 tab 的浮窗被中键关闭（tab 条用它武装跨 tab 防抖时间戳）。
     middle_click_closed = Signal()
+    #: 帖头「已下载 N/M」徽标点击 → (PawchivePostGroup)。
+    open_post_dir_requested = Signal(object)
 
     def __init__(
         self,
@@ -475,6 +477,7 @@ class PawchiveGridTab(QFrame):
         self.grid.download_requested.connect(self.download_requested.emit)
         self.grid.retry_requested.connect(self.retry_requested.emit)
         self.grid.group_detail_requested.connect(self._on_group_detail_requested)
+        self.grid.open_post_dir_requested.connect(self.open_post_dir_requested.emit)
 
         # 工具栏按钮组已上移到 PawchiveTabsBar 的 tab_strip（单例，作用于 active tab）。
         # 徽标同样挂在 tabsbar：CountBadge 锚点按 target 按钮坐标算、parent 决定坐标系，
@@ -920,6 +923,8 @@ class PawchiveTabsBar(QWidget):
     active_tab_changed = Signal(object)
     #: Emits tab index when user clicks an item in ``tab_bar`` (even if already selected).
     tab_activated = Signal(int)
+    #: Emits ``(tab, group)`` when user clicks a post's ``已下载 N/M`` badge.
+    open_post_dir_requested = Signal(object, object)
 
     MIDDLE_CLICK_CLOSE_DEBOUNCE_MS = 400
     MIDDLE_CLICK_REPEAT_MS = 120
@@ -1192,6 +1197,9 @@ class PawchiveTabsBar(QWidget):
         tab.request_close.connect(lambda _tab=tab: self.close_tab(_tab))
         tab.middle_click_closed.connect(self.note_middle_click_close)
         tab.toolbar_state_changed.connect(self._on_tab_toolbar_state_changed)
+        tab.open_post_dir_requested.connect(
+            lambda group, _tab=tab: self.open_post_dir_requested.emit(_tab, group)
+        )
         index = self.stack.addWidget(tab)
         # tab 文案 {author}({platform})；缺一侧时只显示非空部分，避免空括号。
         parts = [part for part in (str(author_name or ""), str(service or "")) if part]

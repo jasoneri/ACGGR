@@ -937,9 +937,19 @@ class PawchiveViewerController(QtCore.QObject):
             return
         if not PawchiveViewerSource.is_downloadable(item.attachment):
             return
+        import dataclasses as _dc
+
         self.viewer.set_download_pending(True)
         path = str(getattr(item.attachment, "path", "") or "")
         post = item.post
+        tab_author = str(getattr(self._tab, "author_name", "") or "").strip()
+        if (
+            tab_author
+            and _dc.is_dataclass(post)
+            and hasattr(post, "creator_name")
+            and not str(getattr(post, "creator_name", "") or "").strip()
+        ):
+            post = _dc.replace(post, creator_name=tab_author)
         identity_key = item.identity_key
 
         def task() -> tuple[int, int, str]:
@@ -1010,6 +1020,9 @@ class PawchiveViewerController(QtCore.QObject):
             if callable(refresh):
                 if ok:
                     node._aria2_failure_recorded = False
+                    refresh_open_hint = getattr(node, "_refresh_open_btn_hint", None)
+                    if callable(refresh_open_hint):
+                        refresh_open_hint()
                 else:
                     lowered = message.lower()
                     if "aria2" in lowered or "jsonrpc" in lowered or "submit failed" in lowered:
