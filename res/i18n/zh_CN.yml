@@ -508,6 +508,22 @@ pawchive:
     search_placeholder: 搜索...
     view_favorites: 查看本地收藏
   viewer:
+    attachment_archive_type: '{ext} 压缩归档'
+    attachment_badge_title: 不可预览附件
+    attachment_download_now: 立即下载
+    attachment_downloading: 正在加入下载…
+    attachment_file_type: '{ext} 文件'
+    attachment_format_label: 文件格式
+    attachment_no_url: 暂无可用下载地址
+    attachment_project_type: '{ext} 工程文件'
+    attachment_size_label: 文件体积
+    attachment_size_unknown: 未知大小
+    attachment_status_available: 可通过 aria2 下载
+    attachment_status_downloaded: 已保存至下载目录
+    attachment_status_downloading: 正在提交下载任务…
+    attachment_status_label: 下载状态
+    attachment_status_no_url: 该附件暂无可用下载地址
+    attachment_type_unknown: 未知格式
     download: 下载本图
     downloaded: 已下载
     loading: 加载中

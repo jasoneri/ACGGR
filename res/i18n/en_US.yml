@@ -508,6 +508,22 @@ pawchive:
     search_placeholder: Search...
     view_favorites: View local favorites
   viewer:
+    attachment_archive_type: '{ext} archive'
+    attachment_badge_title: Non-previewable attachment
+    attachment_download_now: Download now
+    attachment_downloading: Starting download…
+    attachment_file_type: '{ext} file'
+    attachment_format_label: Format
+    attachment_no_url: No download URL
+    attachment_project_type: '{ext} project'
+    attachment_size_label: File size
+    attachment_size_unknown: Unknown size
+    attachment_status_available: Ready to download
+    attachment_status_downloaded: Already downloaded
+    attachment_status_downloading: Submitting download…
+    attachment_status_label: Status
+    attachment_status_no_url: No download URL available
+    attachment_type_unknown: Unknown format
     download: Download this image
     downloaded: Downloaded
     loading: Loading

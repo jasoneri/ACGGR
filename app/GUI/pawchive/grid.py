@@ -311,6 +311,8 @@ class PawchivePostGroupBox(QFrame):
     open_post_dir_requested = Signal(object)  # (PawchivePostGroup)
     #: 组右列不可预览资产的勾选变化 → (CardKey, checked)。
     asset_toggled = Signal(object, bool)
+    #: 双击组右列不可预览资产 → (CardKey)，打开附件信息卡浮窗。
+    asset_open_requested = Signal(object)
     #: 组内有卡因缩略图宽高比改变而换了高度：整页需要重排瀑布流。
     layout_dirty = Signal()
 
@@ -498,7 +500,13 @@ class PawchivePostGroupBox(QFrame):
             widget.addItem(row)
             self.asset_item_map[item.key] = row
         widget.itemChanged.connect(self._on_asset_item_changed)
+        widget.itemDoubleClicked.connect(self._on_asset_item_double_clicked)
         return widget
+
+    def _on_asset_item_double_clicked(self, item: QListWidgetItem) -> None:
+        key = item.data(Qt.ItemDataRole.UserRole)
+        if key is not None:
+            self.asset_open_requested.emit(key)
 
     @staticmethod
     def _asset_label(item: PawchiveCardItem) -> str:
@@ -1196,6 +1204,7 @@ class PawchiveGridWidget(QFrame):
         box.download_requested.connect(self.download_requested.emit)
         box.layout_dirty.connect(self._schedule_reflow)
         box.asset_toggled.connect(self._on_asset_toggled)
+        box.asset_open_requested.connect(self.request_open_detail.emit)
         box.detail_requested.connect(self.group_detail_requested.emit)
         box.open_post_dir_requested.connect(self.open_post_dir_requested.emit)
         return box

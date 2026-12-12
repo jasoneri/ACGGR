@@ -16,15 +16,26 @@ import logging
 import time
 import typing as t
 from collections import OrderedDict
+from dataclasses import dataclass
 
 from PySide6 import QtCore
-from PySide6.QtCore import qtTrId
+from PySide6.QtCore import Qt, Signal, qtTrId
 from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QVBoxLayout,
+    QWidget,
+)
+from qfluentwidgets import FluentIcon as FIF, IconWidget, PrimaryPushButton
 
 from ui.async_task import AsyncTaskManager
 
-from .post_adapter import CardKey
+from .post_adapter import CardKey, file_ext_from_name
 from .preview_loader import is_animated_image, probe_image_size
+from .style import PawchiveUiPalette
 from .video_proxy import (
     is_temp_url_expiring,
     redact_error_text,
@@ -38,7 +49,11 @@ from .viewer import (
     PawchiveViewerSource,
     _local_media_path,
 )
-from app.GUI.viewer.image_pipeline import decode_scaled, throughput_of
+from app.GUI.viewer.image_pipeline import (
+    decode_scaled,
+    format_cache_bytes,
+    throughput_of,
+)
 
 # 原图/缩略图自适应网关（agentA 的 source_engine.py / settings.py）。模块级安全 import，
 # 任一依赖缺席都降级为既有「resolve 原样取图」路径，绝不让浮窗炸在 import 期。
@@ -77,6 +92,22 @@ _CONTROLLER_I18N_KEYS = (
     "pawchive.download.failed",
     "pawchive.download.no_url",
     "pawchive.error.blocked",
+    "pawchive.viewer.attachment_archive_type",
+    "pawchive.viewer.attachment_badge_title",
+    "pawchive.viewer.attachment_download_now",
+    "pawchive.viewer.attachment_downloading",
+    "pawchive.viewer.attachment_file_type",
+    "pawchive.viewer.attachment_format_label",
+    "pawchive.viewer.attachment_no_url",
+    "pawchive.viewer.attachment_project_type",
+    "pawchive.viewer.attachment_size_label",
+    "pawchive.viewer.attachment_size_unknown",
+    "pawchive.viewer.attachment_status_available",
+    "pawchive.viewer.attachment_status_downloaded",
+    "pawchive.viewer.attachment_status_downloading",
+    "pawchive.viewer.attachment_status_label",
+    "pawchive.viewer.attachment_status_no_url",
+    "pawchive.viewer.attachment_type_unknown",
     "pawchive.viewer.loading",
 )
 
@@ -86,6 +117,10 @@ _FETCH_TIMEOUT_S = 30.0
 #: 允许预览的 ``kind``：``image`` 才取图；``archive`` / ``unknown`` 只给提示。
 _IMAGE_KIND = "image"
 _ARCHIVE_KIND = "archive"
+_ARCHIVE_FORMATS = frozenset({"zip", "7z", "rar", "tar", "gz", "bz2", "xz"})
+_PROJECT_FORMATS = frozenset(
+    {"psd", "psb", "clip", "sai", "sai2", "kra", "xcf", "blend", "fbx", "obj", "pmx"}
+)
 
 #: 原始字节小缓存上限（动图整段 bytes 比 pixmap 大，只留相邻几张）。
 _RAW_CACHE_LIMIT = 4
@@ -219,6 +254,369 @@ def _fetch_raw(url: str) -> bytes:
     return fetch_bytes(url, referer=_pawchive_referer(), timeout=_FETCH_TIMEOUT_S)
 
 
+@dataclass(frozen=True, slots=True)
+class PawchiveAttachmentInfo:
+    """Structured metadata for a non-previewable Pawchive attachment."""
+
+    filename: str
+    format_code: str
+    format_text: str
+    size_bytes: int | None
+    size_text: str
+    downloadable: bool
+    pending: bool
+    downloaded: bool
+    status_text: str
+
+
+def _parse_positive_int(raw: object) -> int | None:
+    if isinstance(raw, bool) or raw is None:
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def extract_attachment_size_bytes(
+    attachment: t.Any, item: t.Any | None = None
+) -> int | None:
+    """Read known attachment byte size from attachment fields or raw payload."""
+    size_fields = ("file_size", "size", "byte_size", "bytes", "content_length", "filesize")
+    for obj in (attachment, item):
+        if obj is None:
+            continue
+        for field in size_fields:
+            parsed = _parse_positive_int(getattr(obj, field, None))
+            if parsed is not None:
+                return parsed
+        raw = getattr(obj, "raw", None)
+        if isinstance(raw, dict):
+            for field in size_fields:
+                parsed = _parse_positive_int(raw.get(field))
+                if parsed is not None:
+                    return parsed
+    return None
+
+
+def format_attachment_size(size_bytes: int | None) -> str:
+    """Format byte size for attachment card display with unknown fallback."""
+    if size_bytes is None or size_bytes <= 0:
+        return _tr_or("pawchive.viewer.attachment_size_unknown", "Unknown size")
+    if size_bytes < 1024:
+        return f"{int(size_bytes)} B"
+    return format_cache_bytes(size_bytes)
+
+
+def format_attachment_type(ext: str) -> tuple[str, str]:
+    """Return ``(badge_code, readable_type)`` from lowercase extension."""
+    clean = str(ext or "").strip().lower().lstrip(".")
+    if not clean:
+        return (
+            "FILE",
+            _tr_or("pawchive.viewer.attachment_type_unknown", "Unknown format"),
+        )
+    code = clean.upper()
+    if clean in _ARCHIVE_FORMATS:
+        label = _tr_or(
+            "pawchive.viewer.attachment_archive_type", "{ext} archive"
+        ).format(ext=code)
+    elif clean in _PROJECT_FORMATS:
+        label = _tr_or(
+            "pawchive.viewer.attachment_project_type", "{ext} project"
+        ).format(ext=code)
+    else:
+        label = _tr_or("pawchive.viewer.attachment_file_type", "{ext} file").format(
+            ext=code
+        )
+    return (code, label)
+
+
+def is_non_previewable_attachment(target: t.Any) -> bool:
+    """Return True for attachments rendered as an info card instead of media."""
+    attachment = getattr(target, "attachment", target)
+    return PawchiveViewerSource.is_non_previewable_attachment(attachment)
+
+
+def _attachment_status_text(
+    *, downloadable: bool, pending: bool, downloaded: bool
+) -> str:
+    if downloaded:
+        return _tr_or(
+            "pawchive.viewer.attachment_status_downloaded", "Already downloaded"
+        )
+    if pending:
+        return _tr_or(
+            "pawchive.viewer.attachment_status_downloading", "Submitting download…"
+        )
+    if downloadable:
+        return _tr_or(
+            "pawchive.viewer.attachment_status_available", "Ready to download"
+        )
+    return _tr_or("pawchive.viewer.attachment_status_no_url", "No download URL available")
+
+
+def build_attachment_info(
+    item: PawchiveViewerItem,
+    *,
+    downloaded: bool = False,
+    pending: bool = False,
+    observed_bytes: int = 0,
+) -> PawchiveAttachmentInfo:
+    """Build structured attachment card metadata from a PawchiveViewerItem."""
+    attachment = item.attachment
+    name = str(getattr(attachment, "name", "") or "").strip()
+    path = str(getattr(attachment, "path", "") or "").strip()
+    filename = name or path.rsplit("/", 1)[-1] or "attachment"
+    ext = file_ext_from_name(filename) or file_ext_from_name(path)
+    format_code, format_text = format_attachment_type(ext)
+    size_bytes = extract_attachment_size_bytes(attachment, item)
+    if size_bytes is None and observed_bytes > 0:
+        size_bytes = int(observed_bytes)
+    downloadable = PawchiveViewerSource.is_downloadable(attachment)
+    return PawchiveAttachmentInfo(
+        filename=filename,
+        format_code=format_code,
+        format_text=format_text,
+        size_bytes=size_bytes,
+        size_text=format_attachment_size(size_bytes),
+        downloadable=downloadable,
+        pending=bool(pending),
+        downloaded=bool(downloaded),
+        status_text=_attachment_status_text(
+            downloadable=downloadable,
+            pending=bool(pending),
+            downloaded=bool(downloaded),
+        ),
+    )
+
+
+class PawchiveAttachmentInfoCard(QFrame):
+    """Structured metadata card with a one-click download button for non-image files."""
+
+    download_clicked = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("PawchiveAttachmentCard")
+        self.setMinimumWidth(340)
+        self.setMaximumWidth(440)
+        self._info: PawchiveAttachmentInfo | None = None
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 22, 24, 22)
+        root.setSpacing(14)
+
+        badge_row = QHBoxLayout()
+        badge_row.setContentsMargins(0, 0, 0, 0)
+        badge_row.setSpacing(8)
+        self.format_badge = QLabel("FILE", self)
+        self.format_badge.setObjectName("PawchiveAttachmentFormatBadge")
+        self.format_badge.setAlignment(Qt.AlignCenter)
+        self.kind_caption = QLabel(
+            _tr_or(
+                "pawchive.viewer.attachment_badge_title", "Non-previewable attachment"
+            ),
+            self,
+        )
+        self.kind_caption.setObjectName("PawchiveAttachmentCaption")
+        badge_row.addWidget(self.format_badge, 0, Qt.AlignVCenter)
+        badge_row.addWidget(self.kind_caption, 0, Qt.AlignVCenter)
+        badge_row.addStretch(1)
+        root.addLayout(badge_row)
+
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(12)
+        self.file_icon = IconWidget(FIF.DOCUMENT, self)
+        self.file_icon.setFixedSize(28, 28)
+        self.filename_label = QLabel("", self)
+        self.filename_label.setObjectName("PawchiveAttachmentFilename")
+        self.filename_label.setWordWrap(True)
+        title_row.addWidget(self.file_icon, 0, Qt.AlignTop)
+        title_row.addWidget(self.filename_label, 1, Qt.AlignVCenter)
+        root.addLayout(title_row)
+
+        self.meta_box = QFrame(self)
+        self.meta_box.setObjectName("PawchiveAttachmentMetaBox")
+        meta_grid = QGridLayout(self.meta_box)
+        meta_grid.setContentsMargins(14, 12, 14, 12)
+        meta_grid.setHorizontalSpacing(16)
+        meta_grid.setVerticalSpacing(8)
+        meta_grid.setColumnStretch(1, 1)
+
+        self.format_key_label = QLabel(
+            _tr_or("pawchive.viewer.attachment_format_label", "Format"), self.meta_box
+        )
+        self.format_value_label = QLabel("", self.meta_box)
+        self.size_key_label = QLabel(
+            _tr_or("pawchive.viewer.attachment_size_label", "File size"), self.meta_box
+        )
+        self.size_value_label = QLabel("", self.meta_box)
+        self.status_key_label = QLabel(
+            _tr_or("pawchive.viewer.attachment_status_label", "Status"), self.meta_box
+        )
+        self.status_value_label = QLabel("", self.meta_box)
+        self.status_value_label.setWordWrap(True)
+
+        for label in (self.format_key_label, self.size_key_label, self.status_key_label):
+            label.setObjectName("PawchiveAttachmentMetaKey")
+        for label in (
+            self.format_value_label,
+            self.size_value_label,
+            self.status_value_label,
+        ):
+            label.setObjectName("PawchiveAttachmentMetaValue")
+            label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+
+        meta_grid.addWidget(self.format_key_label, 0, 0)
+        meta_grid.addWidget(self.format_value_label, 0, 1)
+        meta_grid.addWidget(self.size_key_label, 1, 0)
+        meta_grid.addWidget(self.size_value_label, 1, 1)
+        meta_grid.addWidget(self.status_key_label, 2, 0)
+        meta_grid.addWidget(self.status_value_label, 2, 1)
+        root.addWidget(self.meta_box)
+
+        self.download_button = PrimaryPushButton(
+            FIF.DOWNLOAD,
+            _tr_or("pawchive.viewer.attachment_download_now", "Download now"),
+            self,
+        )
+        self.download_button.setObjectName("PawchiveAttachmentDownloadBtn")
+        self.download_button.setMinimumHeight(38)
+        self.download_button.setFocusPolicy(Qt.NoFocus)
+        self.download_button.setCursor(Qt.PointingHandCursor)
+        self.download_button.clicked.connect(self.download_clicked.emit)
+        root.addWidget(self.download_button)
+
+        for child in (
+            self.format_badge,
+            self.kind_caption,
+            self.filename_label,
+            self.meta_box,
+            self.format_key_label,
+            self.format_value_label,
+            self.size_key_label,
+            self.size_value_label,
+            self.status_key_label,
+            self.status_value_label,
+        ):
+            child.setFocusPolicy(Qt.NoFocus)
+
+        self.apply_theme()
+
+    def set_info(self, info: PawchiveAttachmentInfo) -> None:
+        """Populate card labels and button state from ``PawchiveAttachmentInfo``."""
+        self._info = info
+        self.format_badge.setText(info.format_code)
+        self.filename_label.setText(info.filename)
+        self.filename_label.setToolTip(info.filename)
+        self.format_value_label.setText(info.format_text)
+        self.size_value_label.setText(info.size_text)
+        self.sync_download_state(
+            downloadable=info.downloadable,
+            pending=info.pending,
+            downloaded=info.downloaded,
+        )
+
+    def sync_download_state(
+        self, *, downloadable: bool, pending: bool, downloaded: bool
+    ) -> None:
+        """Update status text and one-click download button enabled/label state."""
+        status_text = _attachment_status_text(
+            downloadable=downloadable, pending=pending, downloaded=downloaded
+        )
+        self.status_value_label.setText(status_text)
+        if downloaded:
+            btn_text = _tr_or("pawchive.viewer.downloaded", "Downloaded")
+        elif pending:
+            btn_text = _tr_or(
+                "pawchive.viewer.attachment_downloading", "Starting download…"
+            )
+        elif downloadable:
+            btn_text = _tr_or("pawchive.viewer.attachment_download_now", "Download now")
+        else:
+            btn_text = _tr_or("pawchive.viewer.attachment_no_url", "No download URL")
+        self.download_button.setText(btn_text)
+        self.download_button.setEnabled(bool(downloadable) and not downloaded and not pending)
+
+    def apply_theme(self) -> None:
+        """Apply Pawchive light/dark palette styling directly to avoid QSS drift."""
+        palette = PawchiveUiPalette.current()
+        self.setStyleSheet(
+            f"QFrame#PawchiveAttachmentCard {{"
+            f" background: {palette.card};"
+            f" border: 1px solid {palette.group_border};"
+            f" border-radius: 16px;"
+            f"}}"
+            f" QFrame#PawchiveAttachmentMetaBox {{"
+            f" background: {palette.group_background};"
+            f" border: 1px solid {palette.shell_border};"
+            f" border-radius: 10px;"
+            f"}}"
+            f" QLabel#PawchiveAttachmentFormatBadge {{"
+            f" background: {palette.selection_background};"
+            f" color: {palette.text};"
+            f" border: 1px solid {palette.selection_border};"
+            f" border-radius: 6px;"
+            f" padding: 2px 10px;"
+            f" font-size: 12px;"
+            f" font-weight: 700;"
+            f"}}"
+            f" QLabel#PawchiveAttachmentCaption, QLabel#PawchiveAttachmentMetaKey {{"
+            f" color: {palette.muted_text};"
+            f" background: transparent;"
+            f" font-size: 12px;"
+            f"}}"
+            f" QLabel#PawchiveAttachmentFilename {{"
+            f" color: {palette.text};"
+            f" background: transparent;"
+            f" font-size: 15px;"
+            f" font-weight: 600;"
+            f"}}"
+            f" QLabel#PawchiveAttachmentMetaValue {{"
+            f" color: {palette.text};"
+            f" background: transparent;"
+            f" font-size: 13px;"
+            f" font-weight: 500;"
+            f"}}"
+        )
+
+
+class _PawchiveAttachmentSurface(QWidget):
+    """Canvas-sized centering container for ``PawchiveAttachmentInfoCard``."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("PawchiveAttachmentSurface")
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.card = PawchiveAttachmentInfoCard(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 16, 16, 16)
+        outer.addStretch(1)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addStretch(1)
+        row.addWidget(self.card)
+        row.addStretch(1)
+        outer.addLayout(row)
+        outer.addStretch(1)
+
+    def set_info(self, info: PawchiveAttachmentInfo) -> None:
+        self.card.set_info(info)
+
+    def sync_download_state(
+        self, *, downloadable: bool, pending: bool, downloaded: bool
+    ) -> None:
+        self.card.sync_download_state(
+            downloadable=downloadable, pending=pending, downloaded=downloaded
+        )
+
+    def apply_theme(self) -> None:
+        self.card.apply_theme()
+
+
 class PawchiveViewerController(QtCore.QObject):
     """浮窗控制器：序列 / 取图 / 下载 / 已下载态。"""
 
@@ -241,6 +639,10 @@ class PawchiveViewerController(QtCore.QObject):
         self._raw_cache: "OrderedDict[str, bytes]" = OrderedDict()
         #: 两阶段加载：已升级到原图（动画）的 key，缩略图后到不得覆盖它。
         self._upgraded_keys: set[str] = set()
+        #: 右侧资产列表单独打开时为 True，保持方向键翻页仅遍历可渲染图。
+        self._standalone_item: bool = False
+        self._attachment_info: PawchiveAttachmentInfo | None = None
+        self._attachment_surface: _PawchiveAttachmentSurface | None = None
         #: 已用网格缩略图垫过首帧的键（阶段1 已完成，不必再取缩略图域）。
         self._seeded_keys: set[str] = set()
         #: 实抓到的原图字节数（附件无 file_size 时给 auto 当体积输入）。
@@ -388,22 +790,83 @@ class PawchiveViewerController(QtCore.QObject):
                 return item.seq
         return -1
 
+    @property
+    def attachment_card(self) -> PawchiveAttachmentInfoCard | None:
+        """Expose the lazy attachment info card widget for tests and inspection."""
+        if self._attachment_surface is None:
+            return None
+        return self._attachment_surface.card
+
+    def _ensure_attachment_surface(self) -> _PawchiveAttachmentSurface:
+        if self._attachment_surface is None:
+            surface = _PawchiveAttachmentSurface(
+                self.viewer if isinstance(self.viewer, QWidget) else None
+            )
+            surface.card.download_clicked.connect(self._on_attachment_card_download_clicked)
+            self._attachment_surface = surface
+            mounter = getattr(self.viewer, "mount_attachment_widget", None)
+            if callable(mounter):
+                mounter(surface)
+        return self._attachment_surface
+
+    def _on_attachment_card_download_clicked(self) -> None:
+        if self._item is None:
+            return
+        sig = getattr(self.viewer, "download_requested", None)
+        emitter = getattr(sig, "emit", None)
+        if callable(emitter):
+            emitter(self._item)
+            return
+        self._on_download_requested(self._item)
+
+    def _find_non_preview_item(
+        self, tab, target_key: CardKey
+    ) -> PawchiveViewerItem | None:
+        service = self._service()
+        groups = getattr(tab, "result_list", None) or ()
+        for group in groups:
+            if str(getattr(group, "post_id", "") or "") != target_key[0]:
+                continue
+            items = list(getattr(group, "items", None) or ())
+            for idx, item in enumerate(items):
+                if (str(item.post_id), str(item.attachment_path)) != target_key:
+                    continue
+                if item.attachment is None:
+                    return None
+                return PawchiveViewerItem(
+                    post=item.post,
+                    attachment=item.attachment,
+                    identity_key=self._identity_key(service, item.post, item.attachment),
+                    index=idx,
+                    total=max(1, len(items)),
+                    seq=0,
+                    seq_total=1,
+                )
+        return None
+
     # ---- 打开 / 翻页 ----
     def open_key(self, tab, key: CardKey) -> bool:
-        """卡片单击入口：``CardKey`` → 序列项 → 显示。返回是否打开。"""
+        """卡片或资产打开入口：``CardKey`` → 序列项 / 非预览附件 → 显示。返回是否打开。"""
         if tab is not self._tab:
             self._raw_cache.clear()
         self._tab = tab
+        target_key = (str(key[0]), str(key[1]))
         sequence = self._sequence(tab)
-        index = self._find_seq(sequence, (str(key[0]), str(key[1])))
-        if index < 0:
+        index = self._find_seq(sequence, target_key)
+        if index >= 0:
+            self._standalone_item = False
+            self._show(sequence[index])
+            return True
+        standalone = self._find_non_preview_item(tab, target_key)
+        if standalone is None:
             return False
-        self._show(sequence[index])
+        self._standalone_item = True
+        self._show(standalone)
         return True
 
     def open_adjacent(self, step: int) -> bool:
         """``seq ± step``：越界直接 return（不发请求、不拉下一页）。"""
-        if self._item is None or self._tab is None:
+        if self._item is None or self._tab is None or self._standalone_item:
             return False
         sequence = self._sequence(self._tab)
         current = self._find_seq(sequence, self._card_key(self._item))
@@ -416,7 +879,7 @@ class PawchiveViewerController(QtCore.QObject):
     def sync_navigation(self) -> None:
         """``seq > 0`` ⇒ 可上一张；``seq < seq_total-1`` ⇒ 可下一张。"""
         item = self._item
-        if item is None:
+        if item is None or self._standalone_item:
             self.viewer.set_navigation_enabled(False, False)
             return
         self.viewer.set_navigation_enabled(item.seq > 0, item.seq < item.seq_total - 1)
@@ -432,17 +895,23 @@ class PawchiveViewerController(QtCore.QObject):
         # ``show_item(source_size=...)`` 会让**首帧**就是最终 fit 尺寸，不出现占位
         # 窗口。raw 不在缓存里（冷开、要走网络）就传 None，退回占位 + 解码后 fit。
         is_video = PawchiveViewerSource.is_video_attachment(item.attachment)
+        is_non_previewable = is_non_previewable_attachment(item)
         show_kwargs: dict[str, t.Any] = {
             "downloaded": self._is_downloaded(item),
             "author_name": author_name,
-            "source_size": self._probe_cached_size(item.identity_key),
+            "source_size": (
+                None if is_non_previewable else self._probe_cached_size(item.identity_key)
+            ),
         }
         if is_video:
             show_kwargs["defer_video_load"] = True
+        elif is_non_previewable:
+            show_kwargs["defer_attachment_card"] = True
         self.viewer.show_item(item, **show_kwargs)
         # 0 网络首帧：把网格里已有的缩略图先贴上（不写缓存/不改尺寸链），
         # 后台的 preview/original 到达后再无缝替换。
-        self._seed_from_card(item)
+        if not is_non_previewable:
+            self._seed_from_card(item)
         self.sync_navigation()
         self._render_item(item)
 
@@ -516,13 +985,47 @@ class PawchiveViewerController(QtCore.QObject):
         except Exception:  # noqa: BLE001 - sql 不可用时按未下载处理
             return False
 
+    def _show_attachment_card(self, item: PawchiveViewerItem) -> None:
+        info = build_attachment_info(
+            item,
+            downloaded=self._is_downloaded(item),
+            pending=bool(getattr(self.viewer, "_download_pending", False)),
+            observed_bytes=self._observed_bytes.get(item.identity_key, 0),
+        )
+        self._attachment_info = info
+        surface = self._ensure_attachment_surface()
+        surface.set_info(info)
+        switch_fn = getattr(self.viewer, "show_attachment_mode", None)
+        if callable(switch_fn):
+            switch_fn(item.identity_key)
+        else:
+            self.viewer.set_loading(False)
+
+    def _sync_attachment_card_state(self) -> None:
+        if self._item is None or self._attachment_surface is None:
+            return
+        if not is_non_previewable_attachment(self._item):
+            return
+        info = build_attachment_info(
+            self._item,
+            downloaded=self._is_downloaded(self._item)
+            or bool(getattr(self.viewer, "_already_downloaded", False)),
+            pending=bool(getattr(self.viewer, "_download_pending", False)),
+            observed_bytes=self._observed_bytes.get(self._item.identity_key, 0),
+        )
+        self._attachment_info = info
+        self._attachment_surface.set_info(info)
+
     # ---- 取图 ----
     def _render_item(self, item: PawchiveViewerItem) -> None:
-        """按媒体类型分派：video 异步解析登记，image 取图，archive 提示不可看。"""
+        """按媒体类型分派：video 异步解析，非图片附件展信息卡，image 取图。"""
         key = item.identity_key
         if PawchiveViewerSource.is_video_attachment(item.attachment):
             self._load_video_item(item)
             self._prefetch_neighbours(item)
+            return
+        if is_non_previewable_attachment(item):
+            self._show_attachment_card(item)
             return
         cached_raw = self._raw_cache.get(key)
         if cached_raw:
@@ -543,7 +1046,7 @@ class PawchiveViewerController(QtCore.QObject):
         source = PawchiveViewerSource.resolve(item.attachment)
         if source is None:
             if kind == _ARCHIVE_KIND:
-                # "仅可下载"是不可看状态：走 viewer InfoBar，不在图像/视频区留文字 label。
+                self._show_attachment_card(item)
                 self._report_viewer_error(
                     key, _tr_or("pawchive.card.download_only", "Download only")
                 )
@@ -940,6 +1443,7 @@ class PawchiveViewerController(QtCore.QObject):
         import dataclasses as _dc
 
         self.viewer.set_download_pending(True)
+        self._sync_attachment_card_state()
         path = str(getattr(item.attachment, "path", "") or "")
         post = item.post
         tab_author = str(getattr(self._tab, "author_name", "") or "").strip()
@@ -999,6 +1503,7 @@ class PawchiveViewerController(QtCore.QObject):
         if self._item is None or identity_key != self._item.identity_key:
             return
         self.viewer.set_download_pending(False)
+        self._sync_attachment_card_state()
         text = str(message or "")
         self._notify_host_download_outcome(ok=False, message=text)
         if "403" in text or "blocked" in text.lower():
@@ -1036,6 +1541,7 @@ class PawchiveViewerController(QtCore.QObject):
         """下载完成回灌：浮窗按钮置灰 + 网格账本置灰（键走 CardKey，不碰选中集）。"""
         if self._item is not None and identity_key == self._item.identity_key:
             self.viewer.set_download_state(True)
+            self._sync_attachment_card_state()
             grid = getattr(self._tab, "grid", None)
             marker = getattr(grid, "mark_downloaded", None)
             if callable(marker):
@@ -1070,6 +1576,12 @@ class PawchiveViewerController(QtCore.QObject):
 
 
 __all__ = [
+    "PawchiveAttachmentInfo",
+    "PawchiveAttachmentInfoCard",
     "PawchiveViewerController",
+    "build_attachment_info",
+    "extract_attachment_size_bytes",
+    "format_attachment_size",
+    "is_non_previewable_attachment",
     "run_async",
 ]

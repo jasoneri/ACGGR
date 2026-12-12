@@ -45,7 +45,7 @@ from app.GUI.viewer import (
 from app.GUI.viewer.settings import viewer_default_pin
 from ui.core.timer import safe_single_shot
 
-from .post_adapter import VIDEO_EXTENSIONS, file_ext_from_name
+from .post_adapter import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, file_ext_from_name
 from .style import build_viewer_stylesheet
 
 #: 每档 25%（工程取值）。Ctrl+滚轮共用同一档位，触控板小 delta 走连续值。
@@ -61,6 +61,8 @@ _ZOOM_EPS = 0.001
 _PIXMAP_CACHE_LIMIT = 6
 #: 缩放后画布图缓存（当前档的邻档），不跨图复用。
 _SCALED_CACHE_LIMIT = 3
+#: 已知可解码图片扩展名；其余带扩展名的附件视为不可预览文档/工程包。
+_IMAGE_EXTENSIONS = frozenset(IMAGE_EXTENSIONS | {"bmp", "apng", "avif"})
 #: 视频扩展名：站点集合 + ``m4v``（H.264 容器常见别名，QMediaPlayer 同样能解）。
 _VIDEO_EXTENSIONS = frozenset(VIDEO_EXTENSIONS | {"m4v"})
 #: play bar 的空闲高度（顶栏在视频模式下按它增高）。
@@ -164,6 +166,8 @@ class PawchiveViewerSource:
             # 视频走真实媒体面（QtMultimedia），不能进 pixmap 取图链：把 mp4 整段
             # 读进内存再 ``loadFromData`` 只会得到「预览失败」。控制器据此跳过取图。
             return None
+        if PawchiveViewerSource.is_non_previewable_attachment(attachment):
+            return None
         temp_url = str(getattr(attachment, "temp_url", "") or "")
         if temp_url:
             return ("original", temp_url)
@@ -177,6 +181,24 @@ class PawchiveViewerSource:
         if thumb:
             return ("thumbnail", thumb)
         return None
+
+    @staticmethod
+    def file_ext(attachment: t.Any) -> str:
+        """提取标准化小写扩展名（不含点）。"""
+        name = str(getattr(attachment, "name", "") or "")
+        path = str(getattr(attachment, "path", "") or "")
+        return (file_ext_from_name(name) or file_ext_from_name(path)).lower().lstrip(".")
+
+    @staticmethod
+    def is_non_previewable_attachment(attachment: t.Any) -> bool:
+        """判别 ``.zip/.psd/.clip`` 等不可在图像/视频面直接解码的附件。"""
+        if PawchiveViewerSource.is_video_attachment(attachment):
+            return False
+        ext = PawchiveViewerSource.file_ext(attachment)
+        if ext:
+            return ext not in _IMAGE_EXTENSIONS
+        kind = str(getattr(attachment, "kind", "") or "")
+        return kind == "archive" and not bool(str(getattr(attachment, "temp_url", "") or ""))
 
     @staticmethod
     def is_video_attachment(attachment: t.Any) -> bool:
@@ -852,6 +874,7 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
         self._image_upgrading = False
         self._video_backend_ready = False
         self._video_item_key = ""
+        self._attachment_widget: QWidget | None = None
         self.playBar = None
         self.video_mgr = _PawchiveVideoManager(self)
         self._setup_ui()
@@ -1022,9 +1045,13 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
         浮窗是会话级单例（hide 复用），漏掉那次转发就会一直停在旧档快照。
         """
         self.setStyleSheet(build_viewer_stylesheet())
-        # 与 danbooru 同口径：已建好的 play bar 自带样式，随主题一起刷。
+        # 与 danbooru 同口径：已建好的 play bar / 附件卡自带样式，随主题一起刷。
         if self.playBar is not None:
             self.playBar.apply_theme()
+        if self._attachment_widget is not None:
+            apply_fn = getattr(self._attachment_widget, "apply_theme", None)
+            if callable(apply_fn):
+                apply_fn()
 
     # ---- 视频后端（惰性） ----
     def _ensure_video_backend(self):
@@ -1075,13 +1102,50 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
         self._video_item_key = str(identity_key)
         return self.video_mgr.apply_video_url(identity_key, playback_url)
 
+    def mount_attachment_widget(self, widget: QWidget) -> None:
+        """挂接非图片附件信息卡容器到内容区槽位（与 canvas 同级互斥显隐）。"""
+        if self._attachment_widget is widget:
+            return
+        if self._attachment_widget is not None:
+            self._view_column_layout.removeWidget(self._attachment_widget)
+            self._attachment_widget.hide()
+        self._attachment_widget = widget
+        widget.setParent(self.view_column)
+        canvas_index = max(0, self._view_column_layout.indexOf(self.canvas))
+        self._view_column_layout.insertWidget(
+            canvas_index, widget, 0, Qt.AlignHCenter | Qt.AlignTop
+        )
+        widget.setFixedSize(self.canvas.size())
+        widget.setVisible(self._current_media_kind == "attachment")
+        apply_fn = getattr(widget, "apply_theme", None)
+        if callable(apply_fn):
+            apply_fn()
+
+    def show_attachment_mode(self, identity_key: str) -> bool:
+        """切入非图片附件信息卡态，清掉加载指示器与图像残留。"""
+        if not identity_key or identity_key != self._current_key:
+            return False
+        self._source_size = None
+        self._loaded_pixmap_size = None
+        self._image_upgrading = False
+        self._stop_animation()
+        self._current_image = None
+        self.set_loading(False)
+        self._show_media_widget("attachment")
+        self._apply_canvas_size(self._canvas_size())
+        self._settle_geometry_now()
+        self._schedule_geometry_settle()
+        return True
+
     def _show_media_widget(self, media_kind: str):
         self._current_media_kind = media_kind
         if media_kind == "video":
             self._ensure_video_backend()
         else:
             self._stop_video_playback()
-        self.canvas.setVisible(media_kind != "video")
+        self.canvas.setVisible(media_kind == "image")
+        if self._attachment_widget is not None:
+            self._attachment_widget.setVisible(media_kind == "attachment")
         if self._video_backend_ready:
             self.video_mgr.set_media_visible(media_kind, self.playBar, self.topBarSpacer)
         else:
@@ -1125,6 +1189,7 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
         author_name: str = "",
         source_size: t.Optional[QtCore.QSize] = None,
         defer_video_load: bool = False,
+        defer_attachment_card: bool = False,
     ) -> None:
         """换项入口：复位缩放、重填信息栏、清空画面、置 LOADING。
 
@@ -1161,7 +1226,15 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
         self._warm_native_window()
         # 任何换项先停掉上一段媒体：视频 -> 视频也要清源后再给新 URL。
         self._stop_video_playback()
-        media_kind = "video" if PawchiveViewerSource.is_video_attachment(item.attachment) else "image"
+        is_attachment_card = bool(defer_attachment_card) or PawchiveViewerSource.is_non_previewable_attachment(item.attachment)
+        if PawchiveViewerSource.is_video_attachment(item.attachment):
+            media_kind = "video"
+        elif is_attachment_card:
+            media_kind = "attachment"
+            self._source_size = None
+            self._loaded_pixmap_size = None
+        else:
+            media_kind = "image"
         self._show_media_widget(media_kind)
         if media_kind == "video":
             if defer_video_load:
@@ -1169,6 +1242,8 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
                 self.video_mgr.begin_loading(self._video_item_key)
             else:
                 self._load_video_item(item)
+        elif media_kind == "attachment":
+            self.set_loading(False)
         else:
             self.set_loading(True)
         self._apply_canvas_size(self._canvas_size())
@@ -1184,7 +1259,7 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
 
     def set_image(self, identity_key: str, pixmap: QPixmap) -> None:
         """主线程落图（worker 只搬字节）。同图回包**保留**当前 zoom/pan。"""
-        if self._current_media_kind == "video":
+        if self._current_media_kind != "image":
             return
         if not identity_key or identity_key != self._current_key:
             return
@@ -1225,7 +1300,7 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
         两条守卫：identity_key != _current_key 的慢回包丢弃；视频项媒体面尺寸由 play bar 管。
         尺寸非法/缺失时返回 False，占位 → 解码后 fit 的原有路径仍然生效。
         """
-        if self._current_media_kind == "video":
+        if self._current_media_kind != "image":
             return False
         if not identity_key or identity_key != self._current_key:
             return False
@@ -1254,7 +1329,7 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
         本方法只做 pawchive 侧的挂载：canvas 自绘要的「当前帧缓存」在此维护，
         ``paint_payload`` 优先取 movie 当前帧，未就绪时回落到 ``self._current_image``。
         """
-        if self._current_media_kind == "video":
+        if self._current_media_kind != "image":
             return False
         if not identity_key or identity_key != self._current_key:
             return False
@@ -1385,7 +1460,7 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
         直到原图落地（:meth:`set_animated_image` / :meth:`set_image` 终态）或失败
         时由控制器置 False。视频面没有图像过渡，直接忽略。
         """
-        if self._current_media_kind == "video":
+        if self._current_media_kind != "image":
             return
         self._image_upgrading = bool(active)
         if active:
@@ -1428,14 +1503,27 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
         self.previous_btn.setEnabled(bool(has_previous))
         self.next_btn.setEnabled(bool(has_next))
 
+    def _sync_attachment_widget_download_state(self) -> None:
+        if self._attachment_widget is None:
+            return
+        updater = getattr(self._attachment_widget, "sync_download_state", None)
+        if callable(updater):
+            updater(
+                downloadable=bool(self._download_available),
+                pending=bool(self._download_pending),
+                downloaded=bool(self._already_downloaded),
+            )
+
     def set_download_pending(self, pending: bool) -> None:
         self._download_pending = bool(pending)
         self._update_download_button()
+        self._sync_attachment_widget_download_state()
 
     def set_download_state(self, downloaded: bool) -> None:
         self._already_downloaded = bool(downloaded)
         self._download_pending = False
         self._update_download_button()
+        self._sync_attachment_widget_download_state()
 
     def _update_download_button(self) -> None:
         enabled = (
@@ -1482,7 +1570,7 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
         （否则窗口会先缩成 208px 网格尺寸再弹回）、不停 loading indicator（两阶段
         还在进行）。``QPixmap → QImage`` 在主线程做，worker 纪律不破。
         """
-        if self._current_media_kind == "video":
+        if self._current_media_kind != "image":
             return False
         if not identity_key or identity_key != self._current_key:
             return False
@@ -1686,6 +1774,8 @@ class PawchiveImageViewer(ViewerChromeMixin, QWidget):
 
     def _apply_canvas_size(self, size: QtCore.QSize):
         self.canvas.setFixedSize(size)
+        if self._attachment_widget is not None:
+            self._attachment_widget.setFixedSize(size)
         if self._video_backend_ready:
             self.video_mgr.set_display_size(size)
         self.view_column.setFixedWidth(self._column_width_for(size.width()))
