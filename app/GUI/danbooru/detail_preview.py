@@ -1,5 +1,6 @@
 import time
 import typing as t
+from collections import OrderedDict
 from dataclasses import dataclass
 
 from PySide6 import QtCore, QtGui
@@ -48,6 +49,8 @@ _SIZE_REQUEST = _DetailRequestSpec(task_prefix="danbooru-detail-size", retry_pre
 
 #: 猜测「动图」的扩展名（仅喂给引擎做可观测性标记，不参与播放判定）。
 _ANIMATED_EXTS = frozenset({"gif", "webp", "apng"})
+#: 有界 LRU 上限：限制单会话解码原图 QPixmap 内存占用。
+DETAIL_PIXMAP_CACHE_LIMIT = 12
 
 
 class _DetailVideoPreview:
@@ -123,14 +126,21 @@ class _DetailVideoPreview:
 
 
 class DetailPreviewController(QtCore.QObject):
-    def __init__(self, interface: "DanbooruInterface", viewer: DanbooruImageViewer):
+    def __init__(
+        self,
+        interface: "DanbooruInterface",
+        viewer: DanbooruImageViewer,
+        *,
+        pixmap_cache_limit: int = DETAIL_PIXMAP_CACHE_LIMIT,
+    ):
         super().__init__(interface)
         self.interface = interface
         self.log = _script_logger()
         self.viewer = viewer
         self.video_proxy = interface.video_proxy
         self._tab_id: t.Optional[str] = None
-        self._pixmap_cache: dict[int, QPixmap] = {}
+        self._pixmap_cache_limit: int = max(1, int(pixmap_cache_limit))
+        self._pixmap_cache: OrderedDict[int, QPixmap] = OrderedDict()
         self._size_cache: dict[int, QtCore.QSize] = {}
         self._prefetching_post_ids: set[int] = set()
         self._pending_next_page_tab_id: t.Optional[str] = None
@@ -169,7 +179,7 @@ class DetailPreviewController(QtCore.QObject):
             return
         if self._uses_video_preview(post):
             return
-        self._pixmap_cache.pop(post.post_id, None)
+        self._evict_pixmap_cache_key(post.post_id)
         self._load_preview(self._tab_id, post)
 
     def bind_preview_loader(self, loader: DanbooruPreviewLoader):
@@ -223,13 +233,17 @@ class DetailPreviewController(QtCore.QObject):
         generation = self._generation
         # 0 网络首帧：网格卡已有缩略图就先贴进图像区（不写缓存、不做尺寸结算）。
         cached_pixmap = self._pixmap_cache.get(post.post_id)
-        if (cached_pixmap is None or cached_pixmap.isNull()) and card is not None and not self._uses_video_preview(post):
+        if cached_pixmap is not None and cached_pixmap.isNull():
+            self._evict_pixmap_cache_key(post.post_id)
+            cached_pixmap = None
+        if cached_pixmap is None and card is not None and not self._uses_video_preview(post):
             seed = getattr(card, "preview_pixmap", None)
             if callable(seed):
                 seed_pixmap = seed()
                 if seed_pixmap is not None and not seed_pixmap.isNull():
                     self.viewer.seed_pixmap(post.post_id, seed_pixmap)
         if cached_pixmap is not None and not cached_pixmap.isNull():
+            self._pixmap_cache.move_to_end(post.post_id)
             self.viewer.set_image(post.post_id, cached_pixmap)
             # 预取/上次看过的缓存可能只是 preview 档：仍按档位补一次原图升级。
             self._maybe_schedule_upgrade(tab_id, post)
@@ -853,10 +867,25 @@ class DetailPreviewController(QtCore.QObject):
         self._store_size(post_id, qsize)
         self.viewer.set_placeholder_size(post_id, qsize)
 
-    def _apply_preview(self, post_id: int, pixmap: QPixmap, current_post: t.Optional[DanbooruPost] = None):
+    def _evict_pixmap_cache_key(self, post_id: int) -> None:
+        self._pixmap_cache.pop(post_id, None)
+        self._applied_tier.pop(post_id, None)
+
+    def _store_pixmap(self, post_id: int, pixmap: QPixmap) -> None:
+        """Store pixmap in bounded OrderedDict LRU and drop evicted tier markers."""
         if pixmap.isNull():
             return
         self._pixmap_cache[post_id] = pixmap
+        self._pixmap_cache.move_to_end(post_id)
+        limit = max(1, int(getattr(self, "_pixmap_cache_limit", DETAIL_PIXMAP_CACHE_LIMIT)))
+        while len(self._pixmap_cache) > limit:
+            evicted_id, _ = self._pixmap_cache.popitem(last=False)
+            self._applied_tier.pop(evicted_id, None)
+
+    def _apply_preview(self, post_id: int, pixmap: QPixmap, current_post: DanbooruPost | None = None):
+        if pixmap.isNull():
+            return
+        self._store_pixmap(post_id, pixmap)
         self._store_size(post_id, QtCore.QSize(pixmap.width(), pixmap.height()))
         is_current_post = self.matches(post_id=post_id)
         self.viewer.set_image(post_id, pixmap)
