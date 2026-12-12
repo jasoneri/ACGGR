@@ -380,6 +380,13 @@ class PawchivePostGroupBox(QFrame):
             body_row.addWidget(self.asset_list, 0, Qt.AlignTop)
         outer.addWidget(body)
 
+        self._body = body
+        self._body_layout = body_row
+        self._outer_layout = outer
+        self._inner_layout_dirty: bool = True
+        self._last_inner_width: int | None = None
+        self._awaiting_outer_layout: bool = True
+
         self._populate()
 
     # ---- 帖头 ----
@@ -555,8 +562,16 @@ class PawchivePostGroupBox(QFrame):
         # 卡高随缩略图真实宽高比变化 → 组要重排，且整页高度跟着变。
         notify = getattr(card, "layout_changed", None)
         if notify is not None:
-            notify.connect(self.layout_dirty.emit)
+            notify.connect(self._on_card_layout_changed)
+        card._grid_layout_placed = False
         return card
+
+    def _on_card_layout_changed(self) -> None:
+        self._inner_layout_dirty = True
+        self.layout_dirty.emit()
+
+    def mark_inner_layout_dirty(self) -> None:
+        self._inner_layout_dirty = True
 
     def add_hidden_cards(self) -> list:
         """展开剩余：逐张建卡并返回新增的 (key, card) 列表。"""
@@ -567,6 +582,8 @@ class PawchivePostGroupBox(QFrame):
             card = self._add_card(item)
             if card is not None:
                 added.append((item.key, card))
+        if added:
+            self._inner_layout_dirty = True
         return added
 
     def remove_card(self, key: CardKey):
@@ -577,6 +594,7 @@ class PawchivePostGroupBox(QFrame):
         card.hide()
         card.setParent(None)
         card.deleteLater()
+        self._inner_layout_dirty = True
 
     def collapse(self):
         keep = {item.key for item in self._preview_items[: self.group.collapsed_limit]}
@@ -703,24 +721,38 @@ class PawchivePostGroupBox(QFrame):
             self.download_requested.emit(keys)
 
     # ---- 布局 ----
-    def _refresh_inner_layout(self, width: t.Optional[int] = None):
+    def _refresh_inner_layout(self, width: int | None = None) -> bool:
         """只对内层流式布局调 setGeometry —— 宽度按组框内边距扣除。"""
         if width is None:
             width = self._content_width()
         margins = self.layout().contentsMargins() if self.layout() is not None else QtCore.QMargins()
         inner_width = int(width) - margins.left() - margins.right()
-        width = max(1, inner_width - self._asset_list_width())
-        height = max(1, self.flow_layout.heightForWidth(width))
+        target_width = max(1, inner_width - self._asset_list_width())
+        if not self._inner_layout_dirty and self._last_inner_width == target_width:
+            return False
+        self._last_inner_width = target_width
+        self._inner_layout_dirty = False
+        height = max(1, self.flow_layout.heightForWidth(target_width))
         self.flow_host.setMinimumWidth(0)
         self.flow_host.setFixedHeight(height)
-        self.flow_host.resize(width, height)
+        self.flow_host.resize(target_width, height)
         self.flow_layout.invalidate()
-        self.flow_layout.setGeometry(QtCore.QRect(0, 0, width, height))
+        self.flow_layout.setGeometry(QtCore.QRect(0, 0, target_width, height))
+        for card in self.cards.values():
+            card._grid_layout_placed = True
+        self.flow_host.updateGeometry()
+        self._body_layout.invalidate()
+        self._body_layout.activate()
+        self._outer_layout.invalidate()
+        self._outer_layout.activate()
+        return True
 
     def _asset_list_width(self) -> int:
         if self.asset_list is None:
             return 0
-        return self.asset_list.width() + 6
+        fixed_width = self.asset_list.minimumWidth()
+        width = fixed_width if fixed_width > 0 else self.asset_list.width()
+        return int(width) + 6
 
     def _content_width(self) -> int:
         host = self.parentWidget()
@@ -776,6 +808,8 @@ class PawchiveGridWidget(QFrame):
         #: zoom-pattern 脏集（06 §2.4）：后台 tab 下载完成只记账，激活时 flush。
         self._downloads_dirty: set = set()
         self._urls: dict = {}
+        self._layout_pending_sync: bool = False
+        self._anchoring_scroll: bool = False
         self._build_ui()
         self.selection_controller = PawchiveSelectionController(self)
         self.selection_controller.selection_count_changed.connect(
@@ -813,12 +847,12 @@ class PawchiveGridWidget(QFrame):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
 
-        # 加载态 = 进度条，不是文字（2026-11-17 用户现场裁定：info 类不许用 label）。
+        # 加载态 = 顶部悬浮进度条，不占流式布局高度（避免触底自动加载推下已加载视口）。
         self.loading_bar = IndeterminateProgressBar(self, start=False)
         self.loading_bar.setObjectName("PawchiveGridLoadingBar")
         self.loading_bar.setFixedHeight(3)
+        self.loading_bar.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.loading_bar.setVisible(False)
-        layout.addWidget(self.loading_bar)
 
         # 空 / 错态 = Fluent InfoBar（可带重试按钮），不再是一行灰字。
         self.info_host = QWidget(self)
@@ -955,6 +989,13 @@ class PawchiveGridWidget(QFrame):
             self.loading_ring.stop()
             self.loading_overlay.hide()
 
+    def _sync_loading_bar_geometry(self) -> None:
+        width = max(1, self.width())
+        height = self.loading_bar.height() or 3
+        self.loading_bar.setGeometry(0, 0, width, height)
+        if self.loading_bar.isVisible():
+            self.loading_bar.raise_()
+
     def set_loading(self, loading: bool):
         self.state.loading = bool(loading)
         self.loading_bar.setVisible(bool(loading))
@@ -967,6 +1008,7 @@ class PawchiveGridWidget(QFrame):
         else:
             self.loading_bar.stop()
             self.loading_bar.hide()
+        self._sync_loading_bar_geometry()
         self._sync_loading_overlay()
 
     def set_preview_active(self, active: bool) -> None:
@@ -991,37 +1033,44 @@ class PawchiveGridWidget(QFrame):
         self.state.offset = int(offset)
         inserted = 0
         new_keys: list = []
-        for group in groups:
-            if group.is_empty:
-                continue
-            if group.post_id in self.group_boxes:
-                # 重放页幂等：同帖不重建组框（防覆盖闸 ①）。
-                continue
-            box = self._build_group_box(group)
-            self.outer_layout.insertWidget(self.outer_layout.count() - 1, box)
-            if self.scroll_content.isVisible() and box.isHidden():
-                box.show()
-            self.group_boxes[group.post_id] = box
-            self._post_groups.append(group)
-            self._selectable_keys.update(
-                item.key for item in group.items if item.is_downloadable
-            )
-            # 时间范围选择需要"键 → 发布日期"；折叠未渲染的卡也要能命中，
-            # 所以映射建在分页入口（全量 items），而不是渲染出来的卡上。
-            for item in group.items:
-                self._key_published[item.key] = str(getattr(item, "published", "") or "")
-            self.state.image_count += group.count
-            inserted += 1
-            new_keys.extend(
-                key
-                for key, card in box.cards.items()
-                if not getattr(card, "has_preview_pixmap", lambda: False)()
-            )
+        anchor = self._capture_scroll_anchor()
+        self.scroll_content.setUpdatesEnabled(False)
+        try:
+            for group in groups:
+                if group.is_empty:
+                    continue
+                if group.post_id in self.group_boxes:
+                    # 重放页幂等：同帖不重建组框（防覆盖闸 ①）。
+                    continue
+                box = self._build_group_box(group)
+                self.outer_layout.insertWidget(self.outer_layout.count() - 1, box)
+                if self.scroll_content.isVisible() and box.isHidden():
+                    box.show()
+                self.group_boxes[group.post_id] = box
+                self._post_groups.append(group)
+                self._selectable_keys.update(
+                    item.key for item in group.items if item.is_downloadable
+                )
+                # 时间范围选择需要"键 → 发布日期"；折叠未渲染的卡也要能命中，
+                # 所以映射建在分页入口（全量 items），而不是渲染出来的卡上。
+                for item in group.items:
+                    self._key_published[item.key] = str(getattr(item, "published", "") or "")
+                self.state.image_count += group.count
+                inserted += 1
+                new_keys.extend(
+                    key
+                    for key, card in box.cards.items()
+                    if not getattr(card, "has_preview_pixmap", lambda: False)()
+                )
+        finally:
+            self.scroll_content.setUpdatesEnabled(True)
         # 现盘 `post_count += len(groups)` 把零附件帖也算进去 → 改 `+= inserted`。
         self.state.post_count += inserted
+        if inserted > 0:
+            self._layout_pending_sync = True
         self._sync_group_checks()
         self._sync_loading_overlay()
-        self._refresh_grid_layout()
+        self._refresh_grid_layout(anchor=anchor if inserted > 0 else None)
         if new_keys:
             # 触发点 ①：首屏可见（构造期视口高度未定，showEvent 会再补一次）。
             self.preview_loader.request(new_keys, visible=self.visible_card_keys())
@@ -1137,6 +1186,7 @@ class PawchiveGridWidget(QFrame):
             self._selectable_keys - self._downloaded_keys
         )
         self.selection_controller.set_selected_keys(surviving_selected)
+        self._layout_pending_sync = True
         self._sync_group_checks()
         self._sync_loading_overlay()
         self._refresh_grid_layout()
@@ -1164,6 +1214,7 @@ class PawchiveGridWidget(QFrame):
             box.setParent(None)
             box.deleteLater()
         self.group_boxes.clear()
+        self._layout_pending_sync = True
         self._post_groups.clear()
         self._selectable_keys.clear()
         self._key_published.clear()
@@ -1317,6 +1368,7 @@ class PawchiveGridWidget(QFrame):
                 self.card_widgets.pop(key, None)
                 self.preview_loader.forget(key)
         self._sync_group_checks()
+        self._layout_pending_sync = True
         self._refresh_grid_layout()
         if expanded and new_keys:
             # 触发点 ②：展开剩余（收起不回收已加载 pixmap，缓存留给再次展开）。
@@ -1339,6 +1391,8 @@ class PawchiveGridWidget(QFrame):
         self._sync_group_checks()
 
     def _on_scroll_changed(self, value: int):
+        if self._anchoring_scroll:
+            return
         bar = self.scroll_area.verticalScrollBar()
         if (
             bar.maximum() - value < NEXT_PAGE_THRESHOLD_PX
@@ -1503,8 +1557,10 @@ class PawchiveGridWidget(QFrame):
         self.card_metrics = metrics
         for box in self.group_boxes.values():
             box._card_metrics = metrics
+            box.mark_inner_layout_dirty()
         for card in self.card_widgets.values():
             card.apply_metrics(metrics, refresh_preview=False)
+        self._layout_pending_sync = True
         self._refresh_grid_layout()
         self.preview_loader.set_edge(metrics.preview_edge)
         self._request_visible_previews()
@@ -1705,24 +1761,167 @@ class PawchiveGridWidget(QFrame):
         return menu
 
     # ---- 布局 ----
-    def _refresh_grid_layout(self):
-        """只刷新内层流式布局；外层交给 QVBoxLayout 自己排。"""
-        content_width = max(1, self.scroll_area.viewport().width() - 4)
+    def _ordered_group_boxes(self) -> list[PawchivePostGroupBox]:
+        ordered: list[PawchivePostGroupBox] = []
+        seen: set[int] = set()
+        for idx in range(self.outer_layout.count()):
+            item = self.outer_layout.itemAt(idx)
+            widget = item.widget() if item is not None else None
+            if isinstance(widget, PawchivePostGroupBox):
+                seen.add(id(widget))
+                ordered.append(widget)
         for box in self.group_boxes.values():
-            box._refresh_inner_layout(content_width)
-        self.outer_layout.activate()
-        self.scroll_content.updateGeometry()
+            if id(box) not in seen:
+                ordered.append(box)
+        return ordered
+
+    def _capture_scroll_anchor(self) -> tuple[t.Any, int, t.Any, int]:
+        bar = self.scroll_area.verticalScrollBar()
+        scroll_top = bar.value()
+        if scroll_top <= bar.minimum() or not self.group_boxes:
+            return (None, 0, None, 0)
+        for box in self._ordered_group_boxes():
+            if box.isHidden() or getattr(box, "_awaiting_outer_layout", False):
+                continue
+            box_top = box.y()
+            box_bottom = box_top + box.height()
+            if box_bottom <= scroll_top:
+                continue
+            box_offset = int(box_top - scroll_top)
+            best_visible_card = None
+            best_visible_y = None
+            best_partial_card = None
+            best_partial_y = None
+            for card in box.cards.values():
+                if card.isHidden() or not getattr(card, "_grid_layout_placed", True):
+                    continue
+                cy = card.mapTo(self.scroll_content, QtCore.QPoint(0, 0)).y()
+                if cy >= scroll_top and (best_visible_y is None or cy < best_visible_y):
+                    best_visible_y = cy
+                    best_visible_card = card
+                elif (
+                    cy < scroll_top
+                    and cy + card.height() > scroll_top
+                    and (best_partial_y is None or cy < best_partial_y)
+                ):
+                    best_partial_y = cy
+                    best_partial_card = card
+            if best_visible_card is not None and best_visible_y is not None:
+                return (
+                    best_visible_card,
+                    int(best_visible_y - scroll_top),
+                    box,
+                    box_offset,
+                )
+            if best_partial_card is not None and best_partial_y is not None:
+                return (
+                    best_partial_card,
+                    int(best_partial_y - scroll_top),
+                    box,
+                    box_offset,
+                )
+            return (None, 0, box, box_offset)
+        return (None, 0, None, 0)
+
+    def _restore_scroll_anchor(
+        self, anchor_card, card_offset: int, anchor_box, box_offset: int
+    ) -> None:
+        try:
+            from shiboken6 import isValid as _is_valid
+        except ImportError:
+            def _is_valid(obj) -> bool:
+                return obj is not None
+        target_y = None
+        if (
+            anchor_card is not None
+            and _is_valid(anchor_card)
+            and not anchor_card.isHidden()
+            and anchor_card.parentWidget() is not None
+        ):
+            target_y = (
+                anchor_card.mapTo(self.scroll_content, QtCore.QPoint(0, 0)).y()
+                - card_offset
+            )
+        elif (
+            anchor_box is not None
+            and _is_valid(anchor_box)
+            and not anchor_box.isHidden()
+            and anchor_box.parentWidget() is self.scroll_content
+        ):
+            target_y = anchor_box.y() - box_offset
+        if target_y is None:
+            return
+        bar = self.scroll_area.verticalScrollBar()
+        clamped = max(bar.minimum(), min(bar.maximum(), int(target_y)))
+        if clamped == bar.value():
+            return
+        prev_anchoring = self._anchoring_scroll
+        self._anchoring_scroll = True
+        try:
+            bar.setValue(clamped)
+            delegate = getattr(self.scroll_area, "scrollDelagate", None)
+            vbar = getattr(delegate, "vScrollBar", None)
+            if vbar is not None:
+                ani = getattr(vbar, "ani", None)
+                if ani is not None and hasattr(ani, "stop"):
+                    ani.stop()
+                if hasattr(vbar, "resetValue"):
+                    vbar.resetValue(clamped)
+        finally:
+            self._anchoring_scroll = prev_anchoring
+
+    def _refresh_grid_layout(
+        self, *, anchor: tuple[t.Any, int, t.Any, int] | None = None
+    ):
+        """只刷新变动的内层流式布局；重排后锚定视口可见元素，防止上下跳动。"""
+        viewport = self.scroll_area.viewport()
+        content_width = max(1, viewport.width() - 4)
+        anchor_card, card_offset, anchor_box, box_offset = (
+            anchor if anchor is not None else self._capture_scroll_anchor()
+        )
+        viewport.setUpdatesEnabled(False)
+        self.scroll_content.setUpdatesEnabled(False)
+        prev_anchoring = self._anchoring_scroll
+        self._anchoring_scroll = True
+        try:
+            changed = False
+            ordered_boxes = self._ordered_group_boxes()
+            for box in ordered_boxes:
+                if box._refresh_inner_layout(content_width):
+                    changed = True
+            if changed or self._layout_pending_sync:
+                self._layout_pending_sync = False
+                self.outer_layout.invalidate()
+                vw = viewport.width()
+                vh = viewport.height()
+                if vw > 0:
+                    th = max(vh, self.outer_layout.sizeHint().height())
+                    self.scroll_content.resize(vw, th)
+                    self.outer_layout.setGeometry(QtCore.QRect(0, 0, vw, th))
+                self.outer_layout.activate()
+                for box in ordered_boxes:
+                    box._awaiting_outer_layout = False
+                self.scroll_content.updateGeometry()
+                self._restore_scroll_anchor(
+                    anchor_card, card_offset, anchor_box, box_offset
+                )
+        finally:
+            self._anchoring_scroll = prev_anchoring
+            self.scroll_content.setUpdatesEnabled(True)
+            viewport.setUpdatesEnabled(True)
         if self.loading_overlay.isVisible():
-            self.loading_overlay.setGeometry(self.scroll_area.viewport().rect())
+            self.loading_overlay.setGeometry(viewport.rect())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._sync_loading_bar_geometry()
         self._refresh_grid_layout()
         if self.loading_overlay.isVisible():
             self.loading_overlay.setGeometry(self.scroll_area.viewport().rect())
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._sync_loading_bar_geometry()
         self._refresh_grid_layout()
         if self.loading_overlay.isVisible():
             self.loading_overlay.setGeometry(self.scroll_area.viewport().rect())
