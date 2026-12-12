@@ -67,7 +67,7 @@ _DICT_SECTIONS = ("pawchive", "danbooru", "jsoneriPalacesProbe", "comfy", "ai",
 #: new field cannot be added without touching this table.
 DEFAULT_CONF_SECTIONS: dict = {
     "pawchive": {"cookie": ""},
-    "danbooru": {"save_type": None, "download_concurrency": 5, "view_ratio": 60},
+    "danbooru": {"save_type": None, "download_concurrency": 5, "view_ratio": 60, "zip_to_gif": False},
     "jsoneriPalacesProbe": {"token": ""},
     "comfy": {"host": ""},
     "ai": {"provider": {"url": None, "key": None, "model": None}},

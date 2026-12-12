@@ -193,6 +193,8 @@ danbooru:
     viewer_source_mode_hint: Auto picks by measured speed; you can pin Original or Thumbnail
     viewer_source_mode_off: Thumbnail
     viewer_source_mode_on: Original
+    zip_to_gif: Auto-merge Ugoira ZIP to GIF
+    zip_to_gif_hint: Convert downloaded Danbooru ugoira ZIPs to GIF and remove the archive
   export:
     ai_merge: AI Merge Prompt
     clear_attached: Clear attached image (Attached-tags)

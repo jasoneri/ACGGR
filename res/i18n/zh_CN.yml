@@ -193,6 +193,8 @@ danbooru:
     viewer_source_mode_hint: 自动按实测网速选择，也可固定为原图或缩略图
     viewer_source_mode_off: 缩略图
     viewer_source_mode_on: 原图
+    zip_to_gif: 动图 ZIP 自动转 GIF
+    zip_to_gif_hint: 下载 Danbooru 动图 ZIP 后自动按帧率转为 GIF 并删除原包
   export:
     ai_merge: AI 合并 Prompt
     clear_attached: 清除附着图（Attached-tags）

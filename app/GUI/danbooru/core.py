@@ -894,7 +894,9 @@ class DanbooruDownloadController:
     def _submit_posts(self, posts: list[DanbooruPost], *, success_callback, task_id: str):
         def submit_task(progress_callback=None, payload=list(posts)):
             return run_async(
-                DanbooruDownloadSubmitter().submit(
+                DanbooruDownloadSubmitter(
+                    metadata_client=getattr(self.interface, "request_client", None),
+                ).submit(
                     payload,
                     completion_callback=self.interface.notify_download_result, progress_callback=progress_callback,
                 )

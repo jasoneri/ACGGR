@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import pathlib as p
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
@@ -108,6 +109,7 @@ class DanbooruPost:
     #: 网关按它估下载耗时；缺失为 0（走像素面积粗估兜底）。
     file_size: int = 0
     score: int = 0
+    duration: float = 0.0
 
     @staticmethod
     def normalize_file_ext(file_ext: Optional[str]) -> str:
@@ -227,7 +229,16 @@ class DanbooruPost:
             preview_height=int(payload.get("preview_height") or 0),
             file_size=int(payload.get("file_size") or 0),
             score=int(payload.get("score") or 0),
+            duration=cls._safe_float((payload.get("media_asset") or {}).get("duration") if isinstance(payload.get("media_asset"), dict) else payload.get("duration")),
         )
+
+    @staticmethod
+    def _safe_float(value: object) -> float:
+        try:
+            parsed = float(value or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+        return parsed if math.isfinite(parsed) and parsed > 0.0 else 0.0
 
     def with_canonical_term(self, canonical_term: str) -> "DanbooruPost":
         self.canonical_term = DanbooruSearchQuery.normalize(canonical_term)
@@ -257,6 +268,7 @@ class DanbooruRuntimeConfig:
     download_concurrency: int = DEFAULT_DOWNLOAD_CONCURRENCY
     doh_url: str = ""
     proxies: tuple[str, ...] = ()
+    zip_to_gif: bool = False
 
     def __post_init__(self):
         if self.save_type not in {None, DANBOORU_SAVE_TYPE_SEARCH_TAG}:
@@ -266,6 +278,7 @@ class DanbooruRuntimeConfig:
         raw_doh_url = str(self.doh_url or "").strip()
         object.__setattr__(self, "doh_url", normalize_doh_url(raw_doh_url) if raw_doh_url else "")
         object.__setattr__(self, "proxies", _normalize_proxy_values(self.proxies))
+        object.__setattr__(self, "zip_to_gif", bool(self.zip_to_gif))
 
     @classmethod
     def from_mapping(cls, raw: Optional[dict], *, doh_url: object = None, proxies: object = None) -> "DanbooruRuntimeConfig":
@@ -275,7 +288,7 @@ class DanbooruRuntimeConfig:
         return cls(
             save_path=data.get("save_path", DEFAULT_DANBOORU_SAVE_PATH), save_type=data.get("save_type"),
             download_concurrency=data.get("download_concurrency", DEFAULT_DOWNLOAD_CONCURRENCY), doh_url=resolved_doh_url,
-            proxies=resolved_proxies,
+            proxies=resolved_proxies, zip_to_gif=bool(data.get("zip_to_gif", False)),
         )
 
     @classmethod

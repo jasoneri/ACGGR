@@ -360,6 +360,17 @@ class DanbooruGroupCard(ElidedGroupHeaderCardWidget):
             qtTrId("danbooru.config.concurrency_hint"),
             self.downloadConcurrencyEdit,
         )
+        self.zipToGifSwitch = SwitchButton(self)
+        self.zipToGifSwitch.setObjectName("DanbooruZipToGifSwitch")
+        self.zipToGifSwitch.setOnText("")
+        self.zipToGifSwitch.setOffText("")
+        self.zipToGifSwitch.setChecked(bool(danbooru_conf.get("zip_to_gif", False)))
+        self.addGroup(
+            FIF.ZIP_FOLDER,
+            qtTrId("danbooru.config.zip_to_gif"),
+            qtTrId("danbooru.config.zip_to_gif_hint"),
+            self.zipToGifSwitch,
+        )
         # viewer 通用设置（pin 初值 / 缩放 / 显示清晰度档位）已按 PRD R5 迁到 SettingInterface
         # 「通用 > viewer 卡组」，本卡只留站点专属的 hideUnpreviewable。共享定义仍在
         # app/GUI/viewer/settings.py，两个 viewer 都读同一份。
@@ -424,6 +435,12 @@ class DanbooruGroupCard(ElidedGroupHeaderCardWidget):
     def setSaveType(self, save_type):
         index = self.saveTypeBox.findData(save_type)
         self.saveTypeBox.setCurrentIndex(index if index >= 0 else 0)
+
+    def getZipToGif(self) -> bool:
+        return bool(self.zipToGifSwitch.isChecked())
+
+    def setZipToGif(self, enabled) -> None:
+        self.zipToGifSwitch.setChecked(bool(enabled))
 
 
 class AiGroupCard(ElidedGroupHeaderCardWidget):
@@ -2047,6 +2064,7 @@ class SettingInterface(QFrame):
         self.danbooru_group_card.setCurrentPath(runtime_config.save_path)
         self.danbooru_group_card.setSaveType(runtime_config.save_type)
         self.danbooru_group_card.setDownloadConcurrency(runtime_config.download_concurrency)
+        self.danbooru_group_card.setZipToGif(runtime_config.zip_to_gif)
         comfy_config = config_data.get("comfy") or {}
         self.comfy_card.set_host(comfy_config.get("host") if isinstance(comfy_config, dict) else "")
 
@@ -2276,6 +2294,7 @@ class SettingInterface(QFrame):
                 config_data['danbooru']['save_path'] = self.danbooru_group_card.getCurrentPath()
                 config_data['danbooru']['save_type'] = self.danbooru_group_card.getSaveType()
                 config_data['danbooru']['download_concurrency'] = self.danbooru_group_card.getDownloadConcurrency()
+                config_data['danbooru']['zip_to_gif'] = self.danbooru_group_card.getZipToGif()
                 config_data['danbooru'].pop('doh_url', None)
                 config_data['danbooru'].pop('redis_key', None)
                 config_data['danbooru'].pop('page_size', None)

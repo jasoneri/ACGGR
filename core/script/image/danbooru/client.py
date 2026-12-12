@@ -190,6 +190,35 @@ class DanbooruClient:
     def get_post(self, post_id: int, *, timeout: Optional[float] = None) -> DanbooruPost:
         return DanbooruPost.from_api_payload(self._get_json(f"/posts/{post_id}.json", timeout=timeout))
 
+    def get_ugoira_frame_delays(self, post_id: int, *, timeout: Optional[float] = None) -> Optional[list[int]]:
+        """Fetch Danbooru ``Ugoira:FrameDelays`` metadata in milliseconds."""
+        payload = self._get_json(
+            f"/posts/{int(post_id)}.json",
+            params={"only": "id,media_metadata"},
+            timeout=timeout,
+        )
+        if not isinstance(payload, dict):
+            return None
+        media_metadata = payload.get("media_metadata")
+        if not isinstance(media_metadata, dict):
+            return None
+        metadata = media_metadata.get("metadata")
+        if not isinstance(metadata, dict):
+            return None
+        raw_delays = metadata.get("Ugoira:FrameDelays")
+        if not isinstance(raw_delays, list) or not raw_delays:
+            return None
+        delays: list[int] = []
+        for item in raw_delays:
+            try:
+                delay = int(item)
+            except (TypeError, ValueError):
+                return None
+            if delay <= 0:
+                return None
+            delays.append(delay)
+        return delays
+
     def get_wiki_page(self, title: str, *, timeout: Optional[float] = None) -> Optional[dict]:
         """Exact wiki page by tag title (other_names + body). Uses browser session client."""
         tag_title = str(title or "").strip()
