@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QSizePolicy, QCompleter, QFileDialog, QTextEdit, QVBoxLayout, QStackedWidget,
     QWidget, QSpinBox,
 )
-from PySide6.QtCore import QCoreApplication, QEventLoop, QRect, QSize, Qt, QTimer, qtTrId
+from PySide6.QtCore import QCoreApplication, QEventLoop, QRect, QSize, Qt, QTimer, Signal, qtTrId
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut
 from core._notice_filter import install_qfluentwidgets_notice_filter
 
@@ -2387,6 +2387,7 @@ class _InterfaceLoadingShell(QFrame):
 
 
 class AcggrMainWindow(ScriptWindowBase):
+    _deferred_import_ready = Signal(int, str, object, object)
     # Startup-only lazy factories: construct on first visit, then keep alive for the session.
     # Lazy is NOT continuous unload/delete of real interfaces.
     _INTERFACE_FACTORIES = {
@@ -2442,10 +2443,14 @@ class AcggrMainWindow(ScriptWindowBase):
         self._closing = False
         #: Non-blocking sidebar switch state (see ``_switch_via_nav``).
         self._pending_nav_key: str | None = None
+        self._nav_switch_seq: int = 0
         self._pending_tour_replay_key: str | None = None
         self._shortcut_cheatsheet = None
         self._nav_loading_shell: _InterfaceLoadingShell | None = None
         self._nav_prev_widget: QWidget | None = None
+        self._deferred_import_ready.connect(
+            self._on_deferred_import_ready, Qt.ConnectionType.QueuedConnection
+        )
         # Self-owned dispatcher: no host window exists to hand one down, so the
         # window builds its own and registers the image viewer surface on it.
         self._feedback_dispatcher = feedback_dispatcher or GuiExceptionFeedbackDispatcher()
@@ -2715,7 +2720,13 @@ class AcggrMainWindow(ScriptWindowBase):
     def _route_key_for(self, key: str) -> str:
         return self._ROUTE_KEYS[key]
 
-    def _construct_interface(self, key: str):
+    def _construct_interface(
+        self,
+        key: str,
+        *,
+        preloaded_module=None,
+        defer_heavy_init: bool = False,
+    ):
         """Import+construct once. Real interfaces stay alive; never deleted for lazy policy."""
         if key in self._mounted_keys:
             return getattr(self, self._attr_name_for_key(key))
@@ -2723,11 +2734,17 @@ class AcggrMainWindow(ScriptWindowBase):
         if module_path is None:
             interface_cls = SettingInterface
         else:
-            import importlib
+            if preloaded_module is not None:
+                module = preloaded_module
+            else:
+                import importlib
 
-            module = importlib.import_module(module_path)
+                module = importlib.import_module(module_path)
             interface_cls = getattr(module, class_name)
-        interface = interface_cls(self)
+        if defer_heavy_init and key == "danbooru":
+            interface = interface_cls(self, defer_pin_tabs=True)
+        else:
+            interface = interface_cls(self)
         setattr(self, self._attr_name_for_key(key), interface)
         self._mounted_keys.add(key)
         self._deferred_nav_keys.discard(key)
@@ -2745,9 +2762,19 @@ class AcggrMainWindow(ScriptWindowBase):
             )
         return interface
 
-    def _materialize_interface(self, key: str):
+    def _materialize_interface(
+        self,
+        key: str,
+        *,
+        preloaded_module=None,
+        defer_heavy_init: bool = False,
+    ):
         """Idempotent first-visit materialize: construct if needed, mount into stack once, keep alive."""
-        interface = self._construct_interface(key)
+        interface = self._construct_interface(
+            key,
+            preloaded_module=preloaded_module,
+            defer_heavy_init=defer_heavy_init,
+        )
         if self.stackedWidget.indexOf(interface) < 0:
             if not OFFSCREEN_FLUENT_FALLBACK:
                 interface.setProperty("isStackedTransparent", False)
@@ -2904,42 +2931,126 @@ class AcggrMainWindow(ScriptWindowBase):
     def _switch_via_nav(self, key: str):
         """Sidebar click entry: mounted pages switch at once, first visits go skeleton-first.
 
-        An unmounted page is built on the next event-loop tick so the sidebar
-        highlight and a spinner paint before the 1-2 s construction blocks the
-        main thread. Programmatic callers use the synchronous ``_ensure_and_switch``.
+        Unmounted pages display ``_InterfaceLoadingShell`` immediately and import
+        their Python module in a background thread + cooperatively step any heavy
+        init so the indeterminate ring animates smoothly instead of freezing.
         """
         if self._pending_tour_replay_key is not None and self._pending_tour_replay_key != key:
             self._pending_tour_replay_key = None
         if key in self._mounted_keys or OFFSCREEN_FLUENT_FALLBACK:
+            self._nav_switch_seq += 1
             self._pending_nav_key = None
             self._stop_loading_shell()
             return self._ensure_and_switch(key)
+        self._start_deferred_switch(key)
+        return None
+
+    def _set_stack_widget_no_anim(self, widget: QWidget) -> None:
+        if OFFSCREEN_FLUENT_FALLBACK:
+            self.stackedWidget.setCurrentWidget(widget)
+        else:
+            self.stackedWidget.setCurrentWidget(widget, popOut=False)
+
+    def _start_deferred_switch(self, key: str) -> None:
+        """Show the animated loading shell and kick off off-thread import."""
+        self._nav_switch_seq += 1
+        seq = self._nav_switch_seq
         # A rapid second click supersedes the first: only the latest key is built.
         self._pending_nav_key = key
         shell = self._ensure_loading_shell()
         current = self.stackedWidget.currentWidget()
         if current is not shell:
             self._nav_prev_widget = current
-        self.stackedWidget.setCurrentWidget(shell, popOut=False)
+        self._set_stack_widget_no_anim(shell)
         shell.start()
-        self.navigationInterface.setCurrentItem(self._route_key_for(key))
-        QTimer.singleShot(16, self, lambda k=key: self._finish_deferred_switch(k))
-        return None
+        if not OFFSCREEN_FLUENT_FALLBACK:
+            self.navigationInterface.setCurrentItem(self._route_key_for(key))
+        # Let at least 2 animation frames paint before starting the background import.
+        QTimer.singleShot(32, self, lambda s=seq, k=key: self._kickoff_deferred_import(s, k))
 
-    def _finish_deferred_switch(self, key: str):
-        """Build and show the page for a deferred sidebar click, unless superseded."""
-        if self._closing or self._pending_nav_key != key:
+    def _kickoff_deferred_import(self, seq: int, key: str) -> None:
+        if self._closing or self._nav_switch_seq != seq or self._pending_nav_key != key:
+            return
+        module_path, _class_name = self._INTERFACE_FACTORIES[key]
+        if module_path is None or module_path in sys.modules:
+            preloaded = sys.modules.get(module_path) if module_path is not None else None
+            self._on_deferred_import_ready(seq, key, preloaded, None)
+            return
+
+        def _import_worker() -> None:
+            import importlib
+
+            mod = None
+            err = None
+            try:
+                mod = importlib.import_module(module_path)
+            except BaseException as exc:  # noqa: BLE001 - forwarded to main thread
+                err = exc
+            try:
+                self._deferred_import_ready.emit(seq, key, mod, err)
+            except RuntimeError:
+                pass
+
+        threading.Thread(
+            target=_import_worker,
+            name=f"acggr-import-{key}",
+            daemon=True,
+        ).start()
+
+    def _recover_deferred_switch_failure(self) -> None:
+        self._pending_nav_key = None
+        self._stop_loading_shell()
+        previous = self._nav_prev_widget
+        self._nav_prev_widget = None
+        if previous is not None and previous is not self._nav_loading_shell:
+            self._set_stack_widget_no_anim(previous)
+
+    def _on_deferred_import_ready(self, seq: int, key: str, module: object, error: object):
+        if self._closing or self._nav_switch_seq != seq or self._pending_nav_key != key:
             return None
+        if error is not None:
+            self._recover_deferred_switch_failure()
+            raise error
         try:
-            interface = self._materialize_interface(key)
+            interface = self._materialize_interface(
+                key,
+                preloaded_module=module,
+                defer_heavy_init=True,
+            )
         except BaseException:
             # Never leave the user on a spinner: go back to the previous page.
-            self._pending_nav_key = None
-            self._stop_loading_shell()
-            previous = self._nav_prev_widget
-            if previous is not None and previous is not self._nav_loading_shell:
-                self.stackedWidget.setCurrentWidget(previous, popOut=False)
+            self._recover_deferred_switch_failure()
             raise
+        if hasattr(interface, "step_deferred_init") and getattr(interface, "_deferred_init_pending", False):
+            QTimer.singleShot(
+                0,
+                self,
+                lambda s=seq, k=key, iface=interface: self._step_deferred_interface_init(s, k, iface),
+            )
+            return interface
+        return self._complete_deferred_switch(seq, key, interface)
+
+    def _step_deferred_interface_init(self, seq: int, key: str, interface) -> None:
+        if self._closing:
+            return
+        try:
+            has_more = bool(interface.step_deferred_init())
+        except BaseException:
+            if self._nav_switch_seq == seq and self._pending_nav_key == key:
+                self._recover_deferred_switch_failure()
+            raise
+        if has_more:
+            QTimer.singleShot(
+                0,
+                self,
+                lambda s=seq, k=key, iface=interface: self._step_deferred_interface_init(s, k, iface),
+            )
+            return
+        self._complete_deferred_switch(seq, key, interface)
+
+    def _complete_deferred_switch(self, seq: int, key: str, interface):
+        if self._closing or self._nav_switch_seq != seq or self._pending_nav_key != key:
+            return None
         self._pending_nav_key = None
         self._stop_loading_shell()
         self._nav_prev_widget = None

@@ -326,6 +326,8 @@ class DanbooruTagCatalog:
 
     def __init__(self, *, include_seed: bool = True):
         self._entries: dict[str, TagEntry] = {}
+        self._spaced_entries: dict[str, TagEntry] = {}
+        self._alias_entries: dict[str, list[TagEntry]] = {}
         self._cooccurrence: dict[str, Counter[str]] = {}
         self._ingested_post_keys: set[tuple[int, str]] = set()
         self._favorite_group_siblings: dict[str, list[str]] = {}
@@ -337,6 +339,7 @@ class DanbooruTagCatalog:
         for tag, category, post_count, aliases, related in _SEED_TAGS:
             entry = self._ensure_entry(tag, category=category, post_count=post_count)
             self._merge_aliases(entry, aliases)
+            self._index_entry_aliases(entry)
             if aliases and not entry.display_alias:
                 entry.display_alias = aliases[0]
             for rel in related:
@@ -365,6 +368,10 @@ class DanbooruTagCatalog:
                 from_user=from_user,
             )
             self._entries[key] = existing
+            spaced_key = key.replace("_", " ")
+            prev_spaced = self._spaced_entries.get(spaced_key)
+            if prev_spaced is None or existing.post_count > prev_spaced.post_count:
+                self._spaced_entries[spaced_key] = existing
             return existing
         if category in VALID_CATEGORIES and (existing.category == CATEGORY_GENERAL or category != CATEGORY_GENERAL):
             existing.category = category
@@ -402,6 +409,33 @@ class DanbooruTagCatalog:
         elif not entry.display_alias and first_alias:
             entry.display_alias = first_alias
 
+    def _index_entry_aliases(self, entry: TagEntry) -> None:
+        for alias in entry.aliases:
+            alias_key = alias.casefold()
+            if not alias_key:
+                continue
+            bucket = self._alias_entries.setdefault(alias_key, [])
+            if entry not in bucket:
+                bucket.append(entry)
+
+    def _lookup_exact(self, token: str) -> TagEntry | None:
+        key = " ".join(str(token or "").split()).casefold()
+        if not key:
+            return None
+        entry = self._entries.get(key)
+        if entry is not None:
+            return entry
+        entry = self._spaced_entries.get(key)
+        if entry is not None:
+            return entry
+        candidates = self._alias_entries.get(key)
+        if not candidates:
+            return None
+        return min(
+            candidates,
+            key=lambda e: (-e.post_count, len(e.tag), e.tag.casefold()),
+        )
+
     def register_tag(
         self,
         tag: str,
@@ -415,6 +449,7 @@ class DanbooruTagCatalog:
     ) -> TagEntry:
         entry = self._ensure_entry(tag, category=category, post_count=post_count, from_user=from_user)
         self._merge_aliases(entry, aliases, primary=primary_alias)
+        self._index_entry_aliases(entry)
         for rel in related:
             cleaned = " ".join(str(rel or "").split())
             if cleaned and cleaned != entry.tag and cleaned not in entry.related:
@@ -467,6 +502,7 @@ class DanbooruTagCatalog:
                 continue
             entry = self._ensure_entry(cleaned_origin, from_user=True)
             self._merge_aliases(entry, [cleaned_trans], primary=True)
+            self._index_entry_aliases(entry)
 
     def ingest_candidates(self, candidates: t.Sequence[DanbooruAutocompleteCandidate]) -> None:
         """Learn categories, aliases, and post counts from remote Danbooru autocomplete."""
@@ -670,12 +706,7 @@ class DanbooruTagCatalog:
 
         # 1. Curated related edges on anchor tokens (high relevance).
         for idx, token in enumerate(anchor_tokens):
-            entry = self._entries.get(token.casefold())
-            if entry is None:
-                # If the user typed a Chinese alias, resolve exact alias to its entry.
-                resolved = self.search(token, limit=1)
-                if resolved and resolved[0].match_tier == MATCH_TIER_EXACT:
-                    entry = self._entries.get(resolved[0].tag.casefold())
+            entry = self._lookup_exact(token)
             if entry is None:
                 continue
             excluded.add(entry.tag.casefold())

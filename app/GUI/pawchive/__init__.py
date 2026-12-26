@@ -1666,6 +1666,7 @@ class PawchiveInterface(QFrame):
         self._gate = PawchiveGateLayer(self)
         self._gate.download_requested.connect(self._download_authors_db)
         self._gate_ready = False
+        self._db_check_in_flight = False
         self._tour_overlay = None
         self._auto_tour_scheduled = False
         self._tour_restore_l2 = False
@@ -2621,19 +2622,64 @@ class PawchiveInterface(QFrame):
             self._refresh_env_notice()
             self._maybe_schedule_first_run_tour()
             return
-        ok, db_reason = pawchive_db_valid(authors_db_path())
+        if self._table_task_mgr is None:
+            ok, db_reason = pawchive_db_valid(authors_db_path())
+            self._apply_db_ready_result(ok, db_reason)
+            self._refresh_env_notice()
+            return
+        self._refresh_env_notice()
+        if self._db_check_in_flight:
+            return
+        self._db_check_in_flight = True
+        db_path = authors_db_path()
+        checker = pawchive_db_valid
+
+        def _on_checked(result) -> None:
+            try:
+                import shiboken6
+
+                if not shiboken6.isValid(self):
+                    return
+            except ImportError:
+                pass
+            self._db_check_in_flight = False
+            ok, db_reason = result
+            self._apply_db_ready_result(bool(ok), str(db_reason or ""))
+
+        def _on_check_failed(_error) -> None:
+            try:
+                import shiboken6
+
+                if not shiboken6.isValid(self):
+                    return
+            except ImportError:
+                pass
+            self._db_check_in_flight = False
+            self._apply_db_ready_result(False, "not_sqlite")
+
+        self._table_task_mgr.execute_task(
+            "pawchive_db_valid_check",
+            TaskConfig(
+                task_func=lambda p=db_path, fn=checker: fn(p),
+                success_callback=_on_checked,
+                error_callback=_on_check_failed,
+                show_tooltip=False,
+                show_success_info=False,
+                show_error_info=False,
+            ),
+        )
+
+    def _apply_db_ready_result(self, ok: bool, db_reason: str) -> None:
         if not ok:
             self._gate.reveal(self.rect())
             self._gate.apply_state(
                 message=self._author_db_message(db_reason), show_download=True, busy=False
             )
-            self._refresh_env_notice()
             return
         self._gate_ready = True
         self._gate.dismiss(self.rect())
         self._ensure_fts_background()
         self._maybe_schedule_db_bg_refresh()
-        self._refresh_env_notice()
         self._maybe_schedule_first_run_tour()
 
     def _maybe_schedule_db_bg_refresh(self) -> None:
@@ -2742,8 +2788,9 @@ class PawchiveInterface(QFrame):
             return
         self._env_probe_at = now
         if force:
-            # 手动重探（如下载失败）视为用户需要这条提示：解除上一轮的静音。
-            self._env_notice_muted.clear()
+            # 强制重探仅用于下载后同步 Aria2 状态；保留用户已静音的 Redis 提示，
+            # 避免每下一张图都把无关的「外部未启用 redis」再弹一遍。
+            self._env_notice_muted.discard(KIND_ARIA2)
 
         self._env_pending = {KIND_ARIA2, KIND_REDIS}
         aria2_probe, redis_probe = self._env_probe_funcs

@@ -214,7 +214,7 @@ class DanbooruInterface(QFrame):
     download_result_signal = Signal(str, bool)
     favorites_changed = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, defer_pin_tabs: bool = False):
         super().__init__(parent=parent)
         self.parent_window = parent
         self.setObjectName("DanbooruInterface")
@@ -272,8 +272,24 @@ class DanbooruInterface(QFrame):
         self.tab_mgr.create()
         # pin tab 懒加载：danbooru 页（AcggrMainWindow 懒工厂）首次构造时才恢复，
         # 每个 pin tab 都要真建 widget 并真正发起一次搜索（懒加载 = 推迟 IO 到本页，
-        # 不是不加载）。
-        self.tab_mgr.restore_pin_tabs()
+        # 不是不加载）。通过侧栏进入时允许按单 tab 切分构建，保持加载环流畅转动。
+        self._deferred_init_pending = bool(defer_pin_tabs)
+        if defer_pin_tabs:
+            self.tab_mgr.begin_deferred_pin_tabs()
+            if not self.tab_mgr._deferred_pin_queries:
+                self.tab_mgr.finish_deferred_pin_tabs()
+                self._deferred_init_pending = False
+        else:
+            self.tab_mgr.restore_pin_tabs()
+
+    def step_deferred_init(self) -> bool:
+        """Build the next deferred pin tab; return True while more steps remain."""
+        if not self._deferred_init_pending:
+            return False
+        more = self.tab_mgr.step_deferred_pin_tab()
+        if not more:
+            self._deferred_init_pending = False
+        return more
 
     def server_mode_switch_blockers(self) -> list[str]:
         if self.task_mgr.get_running_tasks():
@@ -791,24 +807,38 @@ class DanbooruInterface(QFrame):
                 [self.interface.tab_states[tab_id].query for tab_id in self.pin_order]
             )
 
-        def restore_pin_tabs(self):
-            """进入 danbooru 页时恢复 pin tab：首个 pin tab 下一帧自动首屏加载，其余离屏错峰静默 IO。
+        def begin_deferred_pin_tabs(self) -> None:
+            """Queue configured pin-tab queries for incremental or immediate restore."""
+            self._deferred_pin_previous_tab_id = self.active_tab_id()
+            self._deferred_pin_queries = list(danbooru_cfg.get_pin_tabs())
+            self._deferred_pin_restored: list[str] = []
 
-            构造期不发同步请求（不阻塞侧栏切进 interface）；若存在 pin tab，默认激活首个
-            pin tab 并经 ``QTimer.singleShot(0)`` 立刻前台加载与渲染；其余离屏 pin tab 进入
-            后台队列，按 ``BG_PIN_STAGGER_MS`` 错峰、最多 ``MAX_BG_PIN_CONCURRENCY`` 路并发
-            静默拉取数据，切入时再渲染（见 ``DanbooruSearchController.flush_pending_render``）。
-            """
-            previous_tab_id = self.active_tab_id()
-            restored: list[str] = []
+        def step_deferred_pin_tab(self) -> bool:
+            """Restore one queued pin tab; finalize and return False when exhausted."""
+            queries = getattr(self, "_deferred_pin_queries", None)
+            if not queries:
+                self.finish_deferred_pin_tabs()
+                return False
+            query = queries.pop(0)
             self._restoring_pin_tabs = True
             try:
-                for query in danbooru_cfg.get_pin_tabs():
-                    tab_id = self.create(initial_query=query, auto_search=False)
-                    self.pin_tab(tab_id)
-                    restored.append(tab_id)
+                tab_id = self.create(initial_query=query, auto_search=False)
+                self.pin_tab(tab_id)
+                self._deferred_pin_restored.append(tab_id)
             finally:
                 self._restoring_pin_tabs = False
+            if not queries:
+                self.finish_deferred_pin_tabs()
+                return False
+            return True
+
+        def finish_deferred_pin_tabs(self) -> None:
+            """Select active pin tab, sync chrome, and start staggered pin searches."""
+            restored = list(getattr(self, "_deferred_pin_restored", ()))
+            previous_tab_id = getattr(self, "_deferred_pin_previous_tab_id", None)
+            self._deferred_pin_queries = []
+            self._deferred_pin_restored = []
+            self._deferred_pin_previous_tab_id = None
             if restored:
                 first_pin = restored[0]
                 self.set_current(first_pin)
@@ -829,6 +859,18 @@ class DanbooruInterface(QFrame):
                 if tab_id != self.active_tab_id() and tab_id not in self._bg_pin_queue
             )
             self._schedule_bg_pin_drain()
+
+        def restore_pin_tabs(self):
+            """进入 danbooru 页时恢复 pin tab：首个 pin tab 下一帧自动首屏加载，其余离屏错峰静默 IO。
+
+            构造期不发同步请求（不阻塞侧栏切进 interface）；若存在 pin tab，默认激活首个
+            pin tab 并经 ``QTimer.singleShot(0)`` 立刻前台加载与渲染；其余离屏 pin tab 进入
+            后台队列，按 ``BG_PIN_STAGGER_MS`` 错峰、最多 ``MAX_BG_PIN_CONCURRENCY`` 路并发
+            静默拉取数据，切入时再渲染（见 ``DanbooruSearchController.flush_pending_render``）。
+            """
+            self.begin_deferred_pin_tabs()
+            while self.step_deferred_pin_tab():
+                pass
 
         def _start_initial_pin_tab(self, tab_id: str):
             """首帧后自动启动当前前置 pin tab 的前台加载，不阻塞切页构造。"""
@@ -1336,7 +1378,7 @@ class DanbooruInterface(QFrame):
             favorite_groups=favorites_state.to_payload(),
             group_sections=danbooru_cfg.get_tag_export_fav_group_sections(),
         )
-        tab.update_completer(combined_terms)
+        tab.update_completer(combined_terms, sync_catalog=False)
         tab.refresh_related_tags()
 
     def _refresh_favorites_tab(self, tab: DanbooruTabWidget):

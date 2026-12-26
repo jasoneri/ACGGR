@@ -581,7 +581,7 @@ class DanbooruTabWidget(QFrame):
         self.sync_favorite_button_state()
         self.refresh_related_tags()
 
-    def update_completer(self, terms: list[str]):
+    def update_completer(self, terms: list[str], *, sync_catalog: bool = True):
         """Build completer from origin tags; popup shows display names, selection writes origin.
 
         Reuses the same QCompleter + QStandardItemModel after first build (zoom-pattern leaf shaping).
@@ -595,10 +595,11 @@ class DanbooruTabWidget(QFrame):
             seen.add(origin)
             ordered_origins.append(origin)
 
-        self.tag_catalog.sync_user_data(
-            terms=ordered_origins,
-            translate_map=danbooru_cfg.get_translate_map(),
-        )
+        if sync_catalog:
+            self.tag_catalog.sync_user_data(
+                terms=ordered_origins,
+                translate_map=danbooru_cfg.get_translate_map(),
+            )
 
         label_to_origin: dict[str, str] = {}
         rows: list[QStandardItem] = []
