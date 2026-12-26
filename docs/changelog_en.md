@@ -4,9 +4,32 @@
 
 **English** · [简体中文](changelog.md)
 
-## `v0.1.2`
+## `v0.1.3`
 
 ### 🍢 Feat/Fix
+
++ Startup & UI
+  + Added image disk cache controls in Settings (256 MB / 512 MB / 1 GB limits, usage/speed readout, and one-click clear) plus a skipped-version notice with one-click restore
+  + Moved first-visit sidebar module imports off-thread with stepped page initialization (incremental Danbooru pinned-tab restore and async Pawchive DB validation) so the loading ring spins smoothly without freezing
+
++ danbooru
+  + Upgraded tag autocomplete and challenge UX: added a related-tags suggestion strip, autocomplete paging/dismiss shortcuts (documented in the cheatsheet), and a verification-blocked status pill (in-place httpx re-verify or reopen challenge browser)
+  + Added automatic Ugoira ZIP-to-GIF conversion at native frame delays with archive cleanup after download, and bounded the detail preview cache with LRU eviction to reduce memory usage
+
++ pawchive
+  + Added a four-state Aria2 header status pill (Standby / Busy / Ready click straight into the AriaNg queue; Error clicks retry starting the engine, with zero cold-browse warning popups) plus `NEW` badges, a "New posts only" filter, and "Recently updated" sorting in Favorites
+  + Added a metadata and direct-download card in the detail viewer for non-previewable attachments (archives, project files, etc.), and made the card "Downloaded" badge clickable to open that post's download folder
+  + Stabilized the waterfall scroll anchor during incremental loads to prevent viewport jumps while scrolling
+
++ jsoneriPalaces
+  + Redesigned the probe dashboard and service cards into Fluent 2 pass-ticket cards (centered animated loading ring on initial fetch, semicircular tear notches, animated amber sine-wave tear line while checking, and a tilted Polaroid `LIVE PREVIEW` breakout frame)
+  + Added 5 palace archetypes (Gallery / Music / Reserved Cozy Room / Relay / Bot) x 4 states of tri-layer animated QtSvg mascot stickers, pairing the pure negative-space five-letter logo and animated kaomoji with die-cut 2.5D wearable props and automatic off-screen frame pausing
+
+---
+
+> [!Info] Entries below omit routine bug-fix records unless they carry user-facing guidance.
+
+::: details v0.1.2
 
 First-launch setup supports importing from CGS, including configuration, Danbooru, Kemono/Pawchive, and CBG data.
 
@@ -49,10 +72,4 @@ Extracted the `scriptWin` toolset into a standalone `acggr-py` package (isolated
 + aria2 Monitor
   + Added download history records
 
----
-
-> [!Info] Entries below omit routine bug-fix records unless they carry user-facing guidance.
-
-::: details v0.0.0
-empty
 :::
