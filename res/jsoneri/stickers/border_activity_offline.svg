@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="380" height="296" viewBox="20 68 380 296" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- ACGGR Tri-Layer 100% Prop-Only Bone-Locked EDT Border (Layer 0) | activity / offline | Cycle: 4.6s -->
+  <style>
+    .b_root_anim { animation: rootMove 4.6s ease-in-out infinite; }
+    @keyframes rootMove {
+      0% { transform: translate(-2px, 1px) rotate(-1.8deg) scale(1.006, 0.992); }
+      25% { transform: translate(3px, -3px) rotate(2.0deg) scale(0.996, 1.005); }
+      50% { transform: translate(4px, 2px) rotate(2.6deg) scale(1.009, 0.989); }
+      75% { transform: translate(-4px, -2px) rotate(-2.8deg) scale(0.995, 1.007); }
+      100% { transform: translate(-2px, 1px) rotate(-1.8deg) scale(1.006, 0.992); }
+    }
+    .b_ear_parallax { animation: earParallax 4.6s ease-in-out infinite; }
+    @keyframes earParallax {
+      0% { transform: translate(-1.0px, 0.5px); }
+      25% { transform: translate(-2.2px, -0.4px); }
+      50% { transform: translate(1.8px, 0.8px); }
+      75% { transform: translate(2.6px, -0.3px); }
+      100% { transform: translate(-1.0px, 0.5px); }
+    }
+    .b_ear_CG_anim { animation: earCGMove 4.6s ease-in-out infinite; }
+    @keyframes earCGMove {
+      0% { transform: rotate(10deg); }
+      25% { transform: rotate(15deg); }
+      50% { transform: rotate(8deg); }
+      75% { transform: rotate(13deg); }
+      100% { transform: rotate(10deg); }
+    }
+    .b_ear_C_anim { animation: earCMove 4.6s ease-in-out infinite; }
+    @keyframes earCMove {
+      0% { transform: translate(0px, -4px); }
+      25% { transform: translate(0px, -2px); }
+      50% { transform: translate(0px, -6px); }
+      75% { transform: translate(0px, -3px); }
+      100% { transform: translate(0px, -4px); }
+    }
+    .b_tail_G_anim { animation: tailGWag 4.6s ease-in-out infinite; }
+    @keyframes tailGWag {
+      0% { transform: rotate(-6deg); }
+      25% { transform: rotate(1deg); }
+      50% { transform: rotate(-8deg); }
+      75% { transform: rotate(-2deg); }
+      100% { transform: rotate(-6deg); }
+    }
+    .b_tail_R_anim { animation: tailRWag 4.6s ease-in-out infinite; }
+    @keyframes tailRWag {
+      0% { transform: rotate(7deg); }
+      25% { transform: rotate(13deg); }
+      50% { transform: rotate(4deg); }
+      75% { transform: rotate(10deg); }
+      100% { transform: rotate(7deg); }
+    }
+    .b_radar_sweep { animation: radarSweep 4.6s ease-in-out infinite; }
+    @keyframes radarSweep {
+      0% { transform: rotate(-4.2deg); }
+      25% { transform: rotate(4.2deg); }
+      50% { transform: rotate(-2.94deg); }
+      75% { transform: rotate(3.57deg); }
+      100% { transform: rotate(-4.2deg); }
+    }
+    .b_plug_swing { animation: plugSwing 4.6s ease-in-out infinite; }
+    @keyframes plugSwing {
+      0% { transform: rotate(-4deg); }
+      25% { transform: rotate(3.5deg); }
+      50% { transform: rotate(-5.5deg); }
+      75% { transform: rotate(2.5deg); }
+      100% { transform: rotate(-4deg); }
+    }
+  </style>
+  <defs>
+<g id="bl_0" transform="translate(20, 68) scale(0.5, 0.5)">
+<path d="M447,87c6,3,9,7,12,13c0,4,0,4,0,8c0,1,0,1,0,4c0,4-1,6-2,9c-1,3-1,3,0,6c2,2,3,4,5,6c9,10,14,23,13,37c-2,12-9,21-19,28c-5,3-10,5-15,7c-6,3-9,6-13,11c-11,4-26,1-38,0c-1,0-3-1-5-1c-1,0-3,0-4,0c-2,0-3,0-4,0c-6-1-8-3-12-7c-2-5-1-8,2-13c1-3,2-5,2-9c-1-3-3-6-6-9c-12-16-15-35-11-54c3-11,9-19,19-24c10-4,21-4,31-2c11,1,11,1,15-2c1-1,3-3,4-5c6-7,18-6,26-3Z"/>
+</g>
+<g id="bl_1" transform="translate(20, 68) scale(0.5, 0.5)">
+<path d="M418,179c7,4,12,10,14,17c1,8,0,12-5,18c0,0,0,0-2,3c-4,4-7,5-12,5c-6-1-9-5-13-10c-2-2-2-2-6-3c-6,2-8,5-11,9c-4,4-7,4-12,4c-6-2-10-8-12-13c-3-8-1-15,2-22c13-17,40-19,57-8Z"/>
+</g>
+<g id="bl_2" transform="translate(20, 68) scale(0.5, 0.5)">
+<path d="M608,323c12,11,17,30,22,45c2,4,2,4,4,8c3,6,3,11,2,18c-3,7-6,10-13,13c-7,1-12,1-18-2c-13-11-18-29-24-44c-1-3-2-6-3-8c-3-8-3-16,0-24c8-9,18-11,30-6Z"/>
+</g>
+<g id="bl_3" transform="translate(20, 68) scale(0.5, 0.5)">
+<path d="M619,365c3,1,6,3,9,4c3,2,5,3,10,3c5,1,8,3,12,6c4,3,8,4,12,6c4,1,6,3,9,5c1,0,1,0,4,1c6,3,9,6,13,11c1,3,1,3,1,8c1,7,4,10,9,14c4,4,3,7,3,12c0,1,0,2,0,3c0,5-2,9-5,12c-3,2-5,3-8,3c-6,2-9,4-13,9c-4,2-8,2-13,2c-3-1-6-3-8-5c-4-2-7-2-11-2c-9-1-14-3-20-11c-3-4-6-8-8-12c-2-3-3-5-5-8c0-1-1-2-1-2c-1-2-2-4-3-5c-3-4-5-7-6-11c-2-5-5-7-8-11c-2-5-2-5-4-9c0-1-1-2-1-2c-2-6-1-11,2-15c10-9,18-11,30-6Z"/>
+</g>
+  </defs>
+  <g id="border_rig">
+    <g id="border_shadow_pass" transform="translate(0, 2.6)" opacity="0.13">
+      <g transform="translate(175, 230)">
+        <g class="b_root_anim">
+          <g transform="translate(-175, -230)">
+<g class="b_ear_parallax"><g transform="translate(177, 231)"><g class="b_ear_CG_anim"><g transform="translate(-177, -231)"><g class="b_ear_C_anim"><g transform="translate(217.5, 165)"><g class="b_radar_sweep"><g transform="translate(-217.5, -165)">              <use href="#bl_0" fill="#0F172A"/></g></g></g></g></g></g></g></g>
+<g class="b_ear_parallax"><g transform="translate(177, 231)"><g class="b_ear_CG_anim"><g transform="translate(-177, -231)"><g class="b_ear_C_anim">              <use href="#bl_1" fill="#0F172A"/></g></g></g></g></g>
+<g transform="translate(228.5, 283)"><g class="b_tail_G_anim"><g transform="translate(-228.5, -283)"><g transform="translate(268, 263)"><g class="b_tail_R_anim"><g transform="translate(-268, -263)">              <use href="#bl_2" fill="#0F172A"/></g></g></g></g></g></g>
+<g transform="translate(228.5, 283)"><g class="b_tail_G_anim"><g transform="translate(-228.5, -283)"><g transform="translate(268, 263)"><g class="b_tail_R_anim"><g transform="translate(-268, -263)"><g transform="translate(322.5, 258)"><g class="b_plug_swing"><g transform="translate(-322.5, -258)">              <use href="#bl_3" fill="#0F172A"/></g></g></g></g></g></g></g></g></g>
+          </g>
+        </g>
+      </g>
+    </g>
+    <g id="border_rim_pass">
+      <g transform="translate(175, 230)">
+        <g class="b_root_anim">
+          <g transform="translate(-175, -230)">
+<g class="b_ear_parallax"><g transform="translate(177, 231)"><g class="b_ear_CG_anim"><g transform="translate(-177, -231)"><g class="b_ear_C_anim"><g transform="translate(217.5, 165)"><g class="b_radar_sweep"><g transform="translate(-217.5, -165)">              <use href="#bl_0" fill="#CBD5E1" stroke="#CBD5E1" stroke-width="5.2" stroke-linejoin="round"/></g></g></g></g></g></g></g></g>
+<g class="b_ear_parallax"><g transform="translate(177, 231)"><g class="b_ear_CG_anim"><g transform="translate(-177, -231)"><g class="b_ear_C_anim">              <use href="#bl_1" fill="#CBD5E1" stroke="#CBD5E1" stroke-width="5.2" stroke-linejoin="round"/></g></g></g></g></g>
+<g transform="translate(228.5, 283)"><g class="b_tail_G_anim"><g transform="translate(-228.5, -283)"><g transform="translate(268, 263)"><g class="b_tail_R_anim"><g transform="translate(-268, -263)">              <use href="#bl_2" fill="#CBD5E1" stroke="#CBD5E1" stroke-width="5.2" stroke-linejoin="round"/></g></g></g></g></g></g>
+<g transform="translate(228.5, 283)"><g class="b_tail_G_anim"><g transform="translate(-228.5, -283)"><g transform="translate(268, 263)"><g class="b_tail_R_anim"><g transform="translate(-268, -263)"><g transform="translate(322.5, 258)"><g class="b_plug_swing"><g transform="translate(-322.5, -258)">              <use href="#bl_3" fill="#CBD5E1" stroke="#CBD5E1" stroke-width="5.2" stroke-linejoin="round"/></g></g></g></g></g></g></g></g></g>
+          </g>
+        </g>
+      </g>
+    </g>
+    <g id="border_vinyl_pass">
+      <g transform="translate(175, 230)">
+        <g class="b_root_anim">
+          <g transform="translate(-175, -230)">
+<g class="b_ear_parallax"><g transform="translate(177, 231)"><g class="b_ear_CG_anim"><g transform="translate(-177, -231)"><g class="b_ear_C_anim"><g transform="translate(217.5, 165)"><g class="b_radar_sweep"><g transform="translate(-217.5, -165)">              <use href="#bl_0" fill="#FFFFFF"/></g></g></g></g></g></g></g></g>
+<g class="b_ear_parallax"><g transform="translate(177, 231)"><g class="b_ear_CG_anim"><g transform="translate(-177, -231)"><g class="b_ear_C_anim">              <use href="#bl_1" fill="#FFFFFF"/></g></g></g></g></g>
+<g transform="translate(228.5, 283)"><g class="b_tail_G_anim"><g transform="translate(-228.5, -283)"><g transform="translate(268, 263)"><g class="b_tail_R_anim"><g transform="translate(-268, -263)">              <use href="#bl_2" fill="#FFFFFF"/></g></g></g></g></g></g>
+<g transform="translate(228.5, 283)"><g class="b_tail_G_anim"><g transform="translate(-228.5, -283)"><g transform="translate(268, 263)"><g class="b_tail_R_anim"><g transform="translate(-268, -263)"><g transform="translate(322.5, 258)"><g class="b_plug_swing"><g transform="translate(-322.5, -258)">              <use href="#bl_3" fill="#FFFFFF"/></g></g></g></g></g></g></g></g></g>
+          </g>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>

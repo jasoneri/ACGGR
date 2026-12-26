@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="380" height="296" viewBox="20 68 380 296" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- ACGGR Tri-Layer 100% Prop-Only Bone-Locked EDT Border (Layer 0) | bot / offline | Cycle: 4.6s -->
+  <style>
+    .b_root_anim { animation: rootMove 4.6s ease-in-out infinite; }
+    @keyframes rootMove {
+      0% { transform: translate(-2px, 1px) rotate(-1.8deg) scale(1.006, 0.992); }
+      25% { transform: translate(3px, -3px) rotate(2.0deg) scale(0.996, 1.005); }
+      50% { transform: translate(4px, 2px) rotate(2.6deg) scale(1.009, 0.989); }
+      75% { transform: translate(-4px, -2px) rotate(-2.8deg) scale(0.995, 1.007); }
+      100% { transform: translate(-2px, 1px) rotate(-1.8deg) scale(1.006, 0.992); }
+    }
+    .b_ear_parallax { animation: earParallax 4.6s ease-in-out infinite; }
+    @keyframes earParallax {
+      0% { transform: translate(-1.0px, 0.5px); }
+      25% { transform: translate(-2.2px, -0.4px); }
+      50% { transform: translate(1.8px, 0.8px); }
+      75% { transform: translate(2.6px, -0.3px); }
+      100% { transform: translate(-1.0px, 0.5px); }
+    }
+    .b_tail_G_anim { animation: tailGWag 4.6s ease-in-out infinite; }
+    @keyframes tailGWag {
+      0% { transform: rotate(-6deg); }
+      25% { transform: rotate(1deg); }
+      50% { transform: rotate(-8deg); }
+      75% { transform: rotate(-2deg); }
+      100% { transform: rotate(-6deg); }
+    }
+    .b_tail_R_anim { animation: tailRWag 4.6s ease-in-out infinite; }
+    @keyframes tailRWag {
+      0% { transform: rotate(7deg); }
+      25% { transform: rotate(13deg); }
+      50% { transform: rotate(4deg); }
+      75% { transform: rotate(10deg); }
+      100% { transform: rotate(7deg); }
+    }
+    .b_visor_hover { animation: visorHover 4.6s ease-in-out infinite; }
+    @keyframes visorHover {
+      0% { transform: translate(0px, 0px) rotate(-0.8deg) scale(1.00, 1.00); }
+      25% { transform: translate(1px, -1.5px) rotate(1.0deg) scale(1.01, 0.995); }
+      50% { transform: translate(-0.5px, -0.5px) rotate(-1.0deg) scale(0.995, 1.005); }
+      75% { transform: translate(1px, -1px) rotate(0.8deg) scale(1.008, 0.996); }
+      100% { transform: translate(0px, 0px) rotate(-0.8deg) scale(1.00, 1.00); }
+    }
+    .b_plug_swing { animation: plugSwing 4.6s ease-in-out infinite; }
+    @keyframes plugSwing {
+      0% { transform: rotate(-4deg); }
+      25% { transform: rotate(3.5deg); }
+      50% { transform: rotate(-5.5deg); }
+      75% { transform: rotate(2.5deg); }
+      100% { transform: rotate(-4deg); }
+    }
+  </style>
+  <defs>
+<g id="bl_0" transform="translate(20, 68) scale(0.5, 0.5)">
+<path d="M419,243c6,6,7,15,7,23c0,3,0,6,0,9c0,2,0,3,0,5c0,7-1,13-4,19c-9,6-24,8-35,7c-4-3-6-6-8-10c-3-1-5-1-8-1c-8-1-13-2-19-8c-4-6-5-10-4-17c2-6,4-10,10-14c4-2,9-2,13-3c4,0,4,0,7-1c2-3,2-3,2-7c7-9,29-9,39-2Z"/>
+<path d="M122,242c4,7,4,7,4,10c1,0,2,0,3,1c2,0,4,0,5,0c2,0,3,1,5,1c6,2,11,4,15,10c3,7,3,12,0,19c-3,6-7,9-14,11c-3,0-7,0-10,0c-4,1-5,2-7,5c-1,1-1,2-2,3c-1,2-1,2-4,4c-8,1-14-1-22-2c0,0,0,0-3-1c-5-1-9-2-12-7c-2-7-2-14-2-20c0-2,0-3,0-5c0-9,0-18,5-26c8-8,30-9,39-3Z"/>
+</g>
+<g id="bl_1" transform="translate(20, 68) scale(0.5, 0.5)">
+<path d="M334,217c3,0,6,0,10,0c35,0,35,0,46,10c10,18,11,41,4,61c-3,7-7,11-14,16c-2,2-4,4-7,6c-9,8-19,12-31,12c-6-1-11-5-17-8c-1-1-2-1-3-2c-4,2-5,3-8,7c-4,4-8,7-13,10c-1,0-2,1-2,1c-22,11-50,6-73,4c-1,0-2,0-3,0c-20-2-37-6-54-17c-4-2-7-4-10-5c-7-4-12-8-17-14c-3-2-5-5-8-7c-1-1-2-2-3-3c-5-3-7-4-12-5c-4,0-6-1-8-4c-4-8-6-15-4-23c3-7,6-10,13-12c6-1,12,0,18,2c9,3,18,4,27,5c3,0,5,0,8,1c4,0,4,0,9-1c3,0,7,0,10,0c1-1,2-1,3-1c3,0,7,0,10,0c23-1,23-1,33-1c1,0,2-1,3-1c3,0,6-1,9-2c1-2,1-2,2-5c3-9,9-13,17-17c22-8,42-9,65-7Z"/>
+</g>
+<g id="bl_2" transform="translate(20, 68) scale(0.5, 0.5)">
+<path d="M608,326c10,11,14,26,19,40c2,5,5,9,7,14c2,5,1,10-1,15c-3,5-7,9-13,11c-7,1-10,0-16-4c-11-10-15-25-20-39c-2-4-3-8-5-12c-3-7-3-11,0-18c7-12,18-14,29-7Z"/>
+</g>
+<g id="bl_3" transform="translate(20, 68) scale(0.5, 0.5)">
+<path d="M621,368c3,1,3,1,7,3c3,2,5,2,9,3c4,1,7,2,11,5c3,1,5,3,8,4c2,1,3,2,5,3c3,1,6,3,10,4c6,3,13,7,16,14c0,3,1,7,1,10c2,4,4,6,7,9c4,3,5,6,5,12c0,6-1,10-5,14c-4,2-6,2-10,3c-4,0-5,1-8,5c-1,1-1,2-2,3c-5,2-9,3-14,2c-2-2-2-2-5-3c-5-5-10-5-17-5c-7,0-11-4-15-10c-3-3-5-7-7-10c-1-1-1-2-2-3c-2-3-2-3-4-7c-2-4-2-4-4-7c-3-3-4-6-6-10c-1-4-4-7-6-10c-3-3-4-7-6-11c0-1-1-1-1-2c-1-5,0-8,3-12c10-10,18-10,30-4Z"/>
+</g>
+  </defs>
+  <g id="border_rig">
+    <g id="border_shadow_pass" transform="translate(0, 2.6)" opacity="0.13">
+      <g transform="translate(175, 230)">
+        <g class="b_root_anim">
+          <g transform="translate(-175, -230)">
+<g class="b_ear_parallax">              <use href="#bl_0" fill="#0F172A"/></g>
+<g class="b_ear_parallax"><g transform="translate(146, 206.5)"><g class="b_visor_hover"><g transform="translate(-146, -206.5)">              <use href="#bl_1" fill="#0F172A"/></g></g></g></g>
+<g transform="translate(228.5, 283)"><g class="b_tail_G_anim"><g transform="translate(-228.5, -283)"><g transform="translate(268, 263)"><g class="b_tail_R_anim"><g transform="translate(-268, -263)">              <use href="#bl_2" fill="#0F172A"/></g></g></g></g></g></g>
+<g transform="translate(228.5, 283)"><g class="b_tail_G_anim"><g transform="translate(-228.5, -283)"><g transform="translate(268, 263)"><g class="b_tail_R_anim"><g transform="translate(-268, -263)"><g transform="translate(322.5, 258)"><g class="b_plug_swing"><g transform="translate(-322.5, -258)">              <use href="#bl_3" fill="#0F172A"/></g></g></g></g></g></g></g></g></g>
+          </g>
+        </g>
+      </g>
+    </g>
+    <g id="border_rim_pass">
+      <g transform="translate(175, 230)">
+        <g class="b_root_anim">
+          <g transform="translate(-175, -230)">
+<g class="b_ear_parallax">              <use href="#bl_0" fill="#CBD5E1" stroke="#CBD5E1" stroke-width="5.2" stroke-linejoin="round"/></g>
+<g class="b_ear_parallax"><g transform="translate(146, 206.5)"><g class="b_visor_hover"><g transform="translate(-146, -206.5)">              <use href="#bl_1" fill="#CBD5E1" stroke="#CBD5E1" stroke-width="5.2" stroke-linejoin="round"/></g></g></g></g>
+<g transform="translate(228.5, 283)"><g class="b_tail_G_anim"><g transform="translate(-228.5, -283)"><g transform="translate(268, 263)"><g class="b_tail_R_anim"><g transform="translate(-268, -263)">              <use href="#bl_2" fill="#CBD5E1" stroke="#CBD5E1" stroke-width="5.2" stroke-linejoin="round"/></g></g></g></g></g></g>
+<g transform="translate(228.5, 283)"><g class="b_tail_G_anim"><g transform="translate(-228.5, -283)"><g transform="translate(268, 263)"><g class="b_tail_R_anim"><g transform="translate(-268, -263)"><g transform="translate(322.5, 258)"><g class="b_plug_swing"><g transform="translate(-322.5, -258)">              <use href="#bl_3" fill="#CBD5E1" stroke="#CBD5E1" stroke-width="5.2" stroke-linejoin="round"/></g></g></g></g></g></g></g></g></g>
+          </g>
+        </g>
+      </g>
+    </g>
+    <g id="border_vinyl_pass">
+      <g transform="translate(175, 230)">
+        <g class="b_root_anim">
+          <g transform="translate(-175, -230)">
+<g class="b_ear_parallax">              <use href="#bl_0" fill="#FFFFFF"/></g>
+<g class="b_ear_parallax"><g transform="translate(146, 206.5)"><g class="b_visor_hover"><g transform="translate(-146, -206.5)">              <use href="#bl_1" fill="#FFFFFF"/></g></g></g></g>
+<g transform="translate(228.5, 283)"><g class="b_tail_G_anim"><g transform="translate(-228.5, -283)"><g transform="translate(268, 263)"><g class="b_tail_R_anim"><g transform="translate(-268, -263)">              <use href="#bl_2" fill="#FFFFFF"/></g></g></g></g></g></g>
+<g transform="translate(228.5, 283)"><g class="b_tail_G_anim"><g transform="translate(-228.5, -283)"><g transform="translate(268, 263)"><g class="b_tail_R_anim"><g transform="translate(-268, -263)"><g transform="translate(322.5, 258)"><g class="b_plug_swing"><g transform="translate(-322.5, -258)">              <use href="#bl_3" fill="#FFFFFF"/></g></g></g></g></g></g></g></g></g>
+          </g>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>

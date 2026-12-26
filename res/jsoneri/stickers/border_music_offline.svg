@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="380" height="296" viewBox="20 68 380 296" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- ACGGR Tri-Layer 100% Prop-Only Bone-Locked EDT Border (Layer 0) | music / offline | Cycle: 4.6s -->
+  <style>
+    .b_root_anim { animation: rootMove 4.6s ease-in-out infinite; }
+    @keyframes rootMove {
+      0% { transform: translate(-2px, 1px) rotate(-1.8deg) scale(1.006, 0.992); }
+      25% { transform: translate(3px, -3px) rotate(2.0deg) scale(0.996, 1.005); }
+      50% { transform: translate(4px, 2px) rotate(2.6deg) scale(1.009, 0.989); }
+      75% { transform: translate(-4px, -2px) rotate(-2.8deg) scale(0.995, 1.007); }
+      100% { transform: translate(-2px, 1px) rotate(-1.8deg) scale(1.006, 0.992); }
+    }
+    .b_ear_parallax { animation: earParallax 4.6s ease-in-out infinite; }
+    @keyframes earParallax {
+      0% { transform: translate(-1.0px, 0.5px); }
+      25% { transform: translate(-2.2px, -0.4px); }
+      50% { transform: translate(1.8px, 0.8px); }
+      75% { transform: translate(2.6px, -0.3px); }
+      100% { transform: translate(-1.0px, 0.5px); }
+    }
+    .b_hp_bob { animation: hpBob 4.6s ease-in-out infinite; }
+    @keyframes hpBob {
+      0% { transform: translate(0px, 0px) scale(1.00, 1.00); }
+      25% { transform: translate(0px, -1.5px) scale(1.012, 0.992); }
+      50% { transform: translate(0px, 1px) scale(0.992, 1.008); }
+      75% { transform: translate(0px, -1px) scale(1.008, 0.995); }
+      100% { transform: translate(0px, 0px) scale(1.00, 1.00); }
+    }
+    .b_jack_swing { animation: jackSwing 4.6s ease-in-out infinite; }
+    @keyframes jackSwing {
+      0% { transform: rotate(-4deg); }
+      25% { transform: rotate(3.5deg); }
+      50% { transform: rotate(-5.5deg); }
+      75% { transform: rotate(2.5deg); }
+      100% { transform: rotate(-4deg); }
+    }
+  </style>
+  <defs>
+<g id="bl_0" transform="translate(20, 68) scale(0.5, 0.5)">
+<path d="M465,275c5,3,8,6,10,12c1,7,0,11-3,17c0,2-1,3-1,5c-1,1-1,3-2,4c-1,1-1,3-2,4c-1,3-2,5-3,8c-31,81-31,81-19,109c5,8,13,10,22,12c3,1,7,1,11,1c8,1,13,2,18,9c3,5,4,10,3,16c-2,6-5,9-11,13c-18,6-41-1-57-10c-16-10-25-26-28-45c0-6,0-12,0-17c0-2,0-4,0-5c0-13,1-24,4-36c0-1,0-2,1-3c5-24,14-47,23-70c1-1,1-2,2-3c6-17,6-17,14-22c6-2,12-2,18,1Z"/>
+</g>
+<g id="bl_1" transform="translate(20, 68) scale(0.5, 0.5)">
+<path d="M320,24c2,0,3,0,5,0c30,0,56,8,81,25c3,2,5,4,8,6c3,2,6,3,8,6c2,2,5,4,7,7c5,4,9,9,12,14c2,2,4,4,6,7c3,3,3,3,5,6c4,9,11,14,19,19c9,6,14,13,20,22c1,2,2,5,4,7c4,6,7,13,10,20c0,0,0,0,1,3c3,7,4,13,3,21c0,1,0,1,0,5c-1,10-3,20-5,30c-1,6,0,11,1,17c2,11,3,25-3,36c-1,3-2,7-3,10c-2,5-4,9-6,13c0,1-1,2-1,3c-3,6-7,12-12,17c-1,1-2,3-3,4c-1,1-2,3-3,4c-1,1-2,2-3,4c-3,3-6,5-11,6c-3,1-3,1-6,2c-8,4-16,4-25,4c-4,0-6,1-10,2c-18,2-36-4-51-13c-9-8-13-18-13-30c0-12,4-22,10-32c1-2,1-5,2-7c3-14,10-26,16-38c0-1,0-1,2-4c5-10,10-15,21-20c2-1,2-1,6-3c4-3,9-5,13-7c3-1,3-1,6-3c6-2,12-2,18-3c1,0,2,0,3,0c2,0,5,0,7,0c-1-4-1-7-4-11c0,0,0,0-1-2c-1-1-1-1-2-3c-1-1-1-2-2-3c-7-12-16-21-28-29c-1-1-2-2-3-3c-4-2-7-3-11-4c-10-2-15-9-21-17c-5-7-12-10-20-14c-1,0-2-1-3-1c-3-1-5-3-8-4c-1,0-2-1-3-1c-24-10-52-8-76,1c-4,1-7,2-10,2c-8,2-13,6-17,13c-6,7-13,9-22,11c-13,3-24,10-33,20c-3,3-5,5-8,7c-5,3-8,9-12,14c-1,1-1,2-2,3c-9,13-9,13-10,19c1,0,2,1,3,1c10,3,18,8,23,18c3,11,3,22-1,33c-1,3-2,6-2,10c-5,17-15,34-25,49c-2,3-3,5-5,8c-1,0-1,0-3,3c-2,4-4,7-6,10c-6,11-17,24-29,29c-13,2-22,0-33-7c-2-1-3-2-5-3c-1,0-2-1-3-1c-2-1-5-2-7-2c-9-3-11-10-15-18c-1-2-2-5-2-7c-2-3-2-3-5-5c-3-3-5-6-7-10c0-1-1-3-2-4c-5-11-3-28,1-40c0-1,1-2,1-3c6-16,14-31,25-44c2-2,4-4,6-6c7-8,14-14,24-16c7-3,11-8,16-14c1-1,2-3,4-4c1-1,2-3,3-4c1-1,1-1,2-2c4-4,7-8,9-13c7-14,18-28,30-37c1-1,2-2,3-2c5-4,10-8,15-11c7-4,11-9,16-15c5-5,9-9,14-13c1-1,2-3,4-4c5-5,11-9,17-13c1,0,1,0,4-2c18-11,37-16,58-18c1,0,3,0,4-1c9,0,17,0,25,0Z"/>
+</g>
+<g id="bl_2" transform="translate(20, 68) scale(0.5, 0.5)">
+<path d="M525,450c1,0,1,0,4,1c9,1,17,3,24,9c3,2,6,3,9,4c1,0,1,0,4,0c1,1,2,1,3,1c19,4,19,4,25,12c2,5,2,7,2,12c-3,6-7,9-13,12c-8,1-16-1-24-2c-1,0-2,0-3-1c-1,0-2,0-3,0c-3,0-6,1-9,2c-12,1-24-1-35-3c-1,0-1,0-5-1c-9-2-16-4-23-9c-2-1-3-1-5-2c-7-3-15-7-20-13c-1-4-2-7,0-12c8-8,18-9,29-10c3,0,3,0,6-1c11-3,23-1,34,1Z"/>
+</g>
+  </defs>
+  <g id="border_rig">
+    <g id="border_shadow_pass" transform="translate(0, 2.6)" opacity="0.13">
+      <g transform="translate(175, 230)">
+        <g class="b_root_anim">
+          <g transform="translate(-175, -230)">
+<g class="b_ear_parallax">              <use href="#bl_0" fill="#0F172A"/></g>
+<g class="b_ear_parallax"><g transform="translate(158, 161.5)"><g class="b_hp_bob"><g transform="translate(-158, -161.5)">              <use href="#bl_1" fill="#0F172A"/></g></g></g></g>
+<g class="b_ear_parallax"><g transform="translate(258.5, 301.2)"><g class="b_jack_swing"><g transform="translate(-258.5, -301.2)">              <use href="#bl_2" fill="#0F172A"/></g></g></g></g>
+          </g>
+        </g>
+      </g>
+    </g>
+    <g id="border_rim_pass">
+      <g transform="translate(175, 230)">
+        <g class="b_root_anim">
+          <g transform="translate(-175, -230)">
+<g class="b_ear_parallax">              <use href="#bl_0" fill="#CBD5E1" stroke="#CBD5E1" stroke-width="5.2" stroke-linejoin="round"/></g>
+<g class="b_ear_parallax"><g transform="translate(158, 161.5)"><g class="b_hp_bob"><g transform="translate(-158, -161.5)">              <use href="#bl_1" fill="#CBD5E1" stroke="#CBD5E1" stroke-width="5.2" stroke-linejoin="round"/></g></g></g></g>
+<g class="b_ear_parallax"><g transform="translate(258.5, 301.2)"><g class="b_jack_swing"><g transform="translate(-258.5, -301.2)">              <use href="#bl_2" fill="#CBD5E1" stroke="#CBD5E1" stroke-width="5.2" stroke-linejoin="round"/></g></g></g></g>
+          </g>
+        </g>
+      </g>
+    </g>
+    <g id="border_vinyl_pass">
+      <g transform="translate(175, 230)">
+        <g class="b_root_anim">
+          <g transform="translate(-175, -230)">
+<g class="b_ear_parallax">              <use href="#bl_0" fill="#FFFFFF"/></g>
+<g class="b_ear_parallax"><g transform="translate(158, 161.5)"><g class="b_hp_bob"><g transform="translate(-158, -161.5)">              <use href="#bl_1" fill="#FFFFFF"/></g></g></g></g>
+<g class="b_ear_parallax"><g transform="translate(258.5, 301.2)"><g class="b_jack_swing"><g transform="translate(-258.5, -301.2)">              <use href="#bl_2" fill="#FFFFFF"/></g></g></g></g>
+          </g>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>

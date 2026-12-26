@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="380" height="296" viewBox="20 68 380 296" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- ACGGR Tri-Layer 100% Prop-Only Bone-Locked EDT Border (Layer 0) | bot / online | Cycle: 4.2s -->
+  <style>
+    .b_root_anim { animation: rootMove 4.2s ease-in-out infinite; }
+    @keyframes rootMove {
+      0% { transform: translate(-2px, 1px) rotate(-1.6deg) scale(1.006, 0.994); }
+      12.5% { transform: translate(2px, -3px) rotate(1.6deg) scale(0.993, 1.012); }
+      25% { transform: translate(4px, -1px) rotate(2.6deg) scale(1.008, 0.993); }
+      50% { transform: translate(-2px, -3.5px) rotate(-2.2deg) scale(0.992, 1.014); }
+      75% { transform: translate(-4px, 2px) rotate(-2.8deg) scale(1.008, 0.994); }
+      100% { transform: translate(-2px, 1px) rotate(-1.6deg) scale(1.006, 0.994); }
+    }
+    .b_ear_parallax { animation: earParallax 4.2s ease-in-out infinite; }
+    @keyframes earParallax {
+      0% { transform: translate(-1.5px, 0.4px); }
+      25% { transform: translate(-3.5px, -1.0px); }
+      50% { transform: translate(2.0px, -1.4px); }
+      75% { transform: translate(3.2px, 0.5px); }
+      100% { transform: translate(-1.5px, 0.4px); }
+    }
+    .b_visor_hover { animation: visorHover 4.2s ease-in-out infinite; }
+    @keyframes visorHover {
+      0% { transform: translate(0px, 0px) rotate(-0.8deg) scale(1.00, 1.00); }
+      25% { transform: translate(1px, -1.5px) rotate(1.0deg) scale(1.01, 0.995); }
+      50% { transform: translate(-0.5px, -0.5px) rotate(-1.0deg) scale(0.995, 1.005); }
+      75% { transform: translate(1px, -1px) rotate(0.8deg) scale(1.008, 0.996); }
+      100% { transform: translate(0px, 0px) rotate(-0.8deg) scale(1.00, 1.00); }
+    }
+  </style>
+  <defs>
+<g id="bl_0" transform="translate(20, 68) scale(0.5, 0.5)">
+<path d="M419,243c6,6,7,15,7,23c0,3,0,6,0,9c0,2,0,3,0,5c0,7-1,13-4,19c-9,6-24,8-35,7c-4-3-6-6-8-10c-3-1-5-1-8-1c-8-1-13-2-19-8c-4-6-5-10-4-17c2-6,4-10,10-14c4-2,9-2,13-3c4,0,4,0,7-1c2-3,2-3,2-7c7-9,29-9,39-2Z"/>
+<path d="M122,242c4,7,4,7,4,10c1,0,2,0,3,1c2,0,4,0,5,0c2,0,3,1,5,1c6,2,11,4,15,10c3,7,3,12,0,19c-3,6-7,9-14,11c-3,0-7,0-10,0c-4,1-5,2-7,5c-1,1-1,2-2,3c-1,2-1,2-4,4c-8,1-14-1-22-2c0,0,0,0-3-1c-5-1-9-2-12-7c-2-7-2-14-2-20c0-2,0-3,0-5c0-9,0-18,5-26c8-8,30-9,39-3Z"/>
+</g>
+<g id="bl_1" transform="translate(20, 68) scale(0.5, 0.5)">
+<path d="M332,217c5,0,10,0,15,0c35,2,35,2,44,11c9,13,9,35,6,50c-3,13-6,20-17,27c-2,1-2,1-6,4c-8,8-19,12-30,13c-7,0-13-4-18-8c-4-2-4-2-9-1c-1,1-2,2-3,3c-8,11-22,17-35,18c-3,0-6,0-8,0c-2,0-3,0-4,0c-11,0-23-1-34-3c-4,0-8-1-11-1c-19-2-37-5-52-18c-3-2-6-3-10-5c-7-3-11-8-16-13c-3-3-5-5-7-7c-4-3-4-3-6-6c-3-3-5-3-9-4c-6-1-9-3-12-8c-4-8-4-15-1-23c3-6,6-8,13-10c6,0,11,1,17,3c8,3,17,4,26,5c4,1,4,1,8,2c2,0,4,0,6,0c1,0,3,0,4,0c1,0,3,0,4,0c1,0,3,0,4,0c3,0,6,0,9,0c4,0,9,0,13-1c3,0,6,0,9,0c1,0,3,0,4,0c4,0,7,0,11,0c1,0,2,0,4,0c1,0,2,0,3,0c1,0,2,0,3,0c3-1,3-1,5-5c1-2,1-3,2-5c8-12,25-17,39-19c13-2,26-1,39,1Z"/>
+</g>
+  </defs>
+  <g id="border_rig">
+    <g id="border_shadow_pass" transform="translate(0, 2.6)" opacity="0.13">
+      <g transform="translate(175, 230)">
+        <g class="b_root_anim">
+          <g transform="translate(-175, -230)">
+<g class="b_ear_parallax">              <use href="#bl_0" fill="#0F172A"/></g>
+<g class="b_ear_parallax"><g transform="translate(146, 205)"><g class="b_visor_hover"><g transform="translate(-146, -205)">              <use href="#bl_1" fill="#0F172A"/></g></g></g></g>
+          </g>
+        </g>
+      </g>
+    </g>
+    <g id="border_rim_pass">
+      <g transform="translate(175, 230)">
+        <g class="b_root_anim">
+          <g transform="translate(-175, -230)">
+<g class="b_ear_parallax">              <use href="#bl_0" fill="#CBD5E1" stroke="#CBD5E1" stroke-width="5.2" stroke-linejoin="round"/></g>
+<g class="b_ear_parallax"><g transform="translate(146, 205)"><g class="b_visor_hover"><g transform="translate(-146, -205)">              <use href="#bl_1" fill="#CBD5E1" stroke="#CBD5E1" stroke-width="5.2" stroke-linejoin="round"/></g></g></g></g>
+          </g>
+        </g>
+      </g>
+    </g>
+    <g id="border_vinyl_pass">
+      <g transform="translate(175, 230)">
+        <g class="b_root_anim">
+          <g transform="translate(-175, -230)">
+<g class="b_ear_parallax">              <use href="#bl_0" fill="#FFFFFF"/></g>
+<g class="b_ear_parallax"><g transform="translate(146, 205)"><g class="b_visor_hover"><g transform="translate(-146, -205)">              <use href="#bl_1" fill="#FFFFFF"/></g></g></g></g>
+          </g>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>
