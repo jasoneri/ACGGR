@@ -113,10 +113,26 @@ class UpdateInfo:
     source: str = ""
     notes_i18n: tuple[tuple[str, str], ...] = ()
     channel: str = ""
+    min_auto_version: str = ""
+    manual_only: bool = False
+    index_url: str = ""
+    runner_url: str = ""
+    runner_sha256: str = ""
 
     @property
     def page_url(self) -> str:
         return self.release_url or RELEASE_PAGE_URL
+
+    def allows_auto_install(self, current_version: object) -> bool:
+        """Whether remote feed policy permits in-place auto-update from *current_version*."""
+        if self.manual_only:
+            return False
+        gate = str(self.min_auto_version or "").strip()
+        if gate:
+            verdict = compare_versions(current_version, gate)
+            if verdict is None or verdict < 0:
+                return False
+        return True
 
     def notes_for(self, lang: object = "") -> str:
         """Return localized release notes for ``lang``, falling back to ``notes``."""
@@ -258,6 +274,11 @@ def parse_feed(payload: object) -> Optional[UpdateInfo]:
     raw_notes = str(data.get("notes") or data.get("body") or data.get("changelog") or "")
     pairs = _normalize_notes_i18n(data.get("notes_i18n"))
     raw_channel = str(data.get("channel") or "").strip().lower()
+    raw_mode = str(data.get("mode") or "").strip().lower()
+    manual_only = bool(data.get("manual_only")) or (raw_mode == "manual")
+    min_auto = _strip_version_tag(data.get("min_auto_version")) or ""
+    if min_auto and _parse(min_auto) is None:
+        min_auto = ""
     return UpdateInfo(
         version=version,
         notes=raw_notes,
@@ -266,6 +287,11 @@ def parse_feed(payload: object) -> Optional[UpdateInfo]:
         source="feed",
         notes_i18n=pairs,
         channel=raw_channel,
+        min_auto_version=min_auto,
+        manual_only=manual_only,
+        index_url=str(data.get("index_url") or "").strip(),
+        runner_url=str(data.get("runner_url") or "").strip(),
+        runner_sha256=str(data.get("runner_sha256") or "").strip().lower(),
     )
 
 

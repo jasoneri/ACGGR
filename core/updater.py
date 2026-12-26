@@ -13,19 +13,23 @@ Nothing here imports Qt / app / the network client; the decision table is unit-t
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.metadata
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
 from typing import Sequence
+from urllib.parse import urlparse
 
 __all__ = [
     "InstallTarget",
     "detect_install",
+    "fetch_verified_runner",
     "payload_for",
     "launch_update",
     "DEFAULT_DIST",
@@ -49,6 +53,62 @@ _UV_TOOL_ENV = "UV_TOOL_DIR"
 _UV_CACHE_ENV = "UV_CACHE_DIR"
 _UV_EPHEMERAL_MARKERS = ("/uv/cache/", "/archive-v0/", "/builds-v0/")
 _PIPX_MARKER = "/pipx/venvs/"
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_SAFE_URL_RE = re.compile(r"^https://[^\s\"'<>]+$")
+_TRUSTED_RUNNER_PREFIX = "https://github.com/jasoneri/acggr/releases/download/"
+_MAX_RUNNER_BYTES = 256 * 1024
+
+
+def _validate_https_url(raw: object, *, same_repo_only: bool = False) -> str:
+    text = str(raw or "").strip()
+    if not text or not _SAFE_URL_RE.match(text):
+        return ""
+    parsed = urlparse(text)
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        return ""
+    if same_repo_only and not text.lower().startswith(_TRUSTED_RUNNER_PREFIX):
+        return ""
+    return text
+
+
+def fetch_verified_runner(
+    runner_url: object,
+    runner_sha256: object,
+    *,
+    client=None,
+    proxies=None,
+    doh_url: str = "",
+    timeout: float = 8.0,
+) -> bytes | None:
+    """Download an out-of-band hotfixed ``self_update.py`` iff same-repo HTTPS and SHA-256 match."""
+    url = _validate_https_url(runner_url, same_repo_only=True)
+    sha = str(runner_sha256 or "").strip().lower()
+    if not url or not _SHA256_RE.match(sha):
+        return None
+    owned = None
+    try:
+        if client is None:
+            from core.update import _client
+
+            owned = _client(proxies=proxies, doh_url=doh_url, timeout=timeout)
+            active = owned
+        else:
+            active = client
+        resp = active.get(url)
+        resp.raise_for_status()
+        raw = bytes(resp.content)
+    except Exception:
+        return None
+    finally:
+        if owned is not None:
+            owned.close()
+    if not raw or len(raw) > _MAX_RUNNER_BYTES:
+        return None
+    if hashlib.sha256(raw).hexdigest().lower() != sha:
+        return None
+    if b"def main" not in raw:
+        return None
+    return raw
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,15 +293,22 @@ def _resolve_helper_python(explicit: str | None = None) -> tuple[str, bool]:
     return sys.executable, False
 
 
-def detect_install(version: str, *, exe: str | None = None) -> InstallTarget:
+def detect_install(
+    version: str,
+    *,
+    exe: str | None = None,
+    index_url: str = "",
+) -> InstallTarget:
     """Decide how *version* should be installed for the running environment.
 
     ``exe`` is injectable so tests (and diagnostics) can describe a layout that
     is not this machine's; production callers omit it and get ``sys.executable``.
+    ``index_url`` accepts an optional HTTPS registry URL from ``update.json``.
     """
     interpreter = _norm(exe or sys.executable)
     dist, direct_url = _dist_info()
     pinned = f"{dist}=={version}"
+    safe_index = _validate_https_url(index_url)
 
     if _is_uv_ephemeral(interpreter):
         return InstallTarget(
@@ -260,9 +327,10 @@ def detect_install(version: str, *, exe: str | None = None) -> InstallTarget:
                 install_argv=(), interpreter=interpreter,
                 reason="uv executable not found",
             )
+        extra_idx = ("--index", safe_index, "--index-strategy", "unsafe-best-match") if safe_index else ()
         return InstallTarget(
             kind="uv-tool", dist=dist, tool=tool, version=version,
-            install_argv=(_norm(uv), "tool", "install", "--force", "--refresh-package", dist, pinned),
+            install_argv=(_norm(uv), "tool", "install", "--force", "--refresh-package", dist, *extra_idx, pinned),
             interpreter=interpreter,
         )
 
@@ -297,9 +365,10 @@ def detect_install(version: str, *, exe: str | None = None) -> InstallTarget:
             reason="running from a source checkout",
         )
 
+    pip_extra = ("--extra-index-url", safe_index) if safe_index else ()
     return InstallTarget(
         kind="pip", dist=dist, tool="", version=version,
-        install_argv=(interpreter, "-m", "pip", "install", "-U", pinned),
+        install_argv=(interpreter, "-m", "pip", "install", "-U", *pip_extra, pinned),
         interpreter=interpreter,
     )
 
@@ -325,7 +394,12 @@ def payload_for(
     }
 
 
-def launch_update(payload: dict, *, python: str | None = None) -> subprocess.Popen:
+def launch_update(
+    payload: dict,
+    *,
+    python: str | None = None,
+    runner_bytes: bytes | None = None,
+) -> subprocess.Popen:
     """Start the helper that installs *payload* after this process exits.
 
     ``OSError`` propagates on purpose: the caller reports "could not start the
@@ -362,7 +436,8 @@ def launch_update(payload: dict, *, python: str | None = None) -> subprocess.Pop
     source_script = pathlib.Path(deploy.__file__).parent / "self_update.py"
     staged_script = log_dir / STAGED_RUNNER_NAME
     try:
-        staged_script.write_bytes(source_script.read_bytes())
+        raw_runner = runner_bytes if runner_bytes else source_script.read_bytes()
+        staged_script.write_bytes(raw_runner)
         runner_script = staged_script
         runner_cwd = str(log_dir)
     except OSError:

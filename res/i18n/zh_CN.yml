@@ -642,6 +642,7 @@ settings:
     installing: 正在更新 {version}，完成后自动重启
     notes_empty: 该版本未提供更新说明
     notified: 发现新版本 {version}，可在设置页查看
+    open_release_page: 前往发布页
     skip_version: 跳过此版本
     skipped_toast: 已跳过 {version}，下个新版本会再提示
     up_to_date: 已是最新版本（{version}）

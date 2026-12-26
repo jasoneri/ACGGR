@@ -88,6 +88,7 @@ class AcggrConfig(QConfig):
     updateCachedNotes = ConfigItem("Update", "CachedNotes", "", restart=False)
     updateCachedNotesI18n = ConfigItem("Update", "CachedNotesI18n", {}, restart=False)
     updateCachedChannel = ConfigItem("Update", "CachedChannel", "", restart=False)
+    updateCachedPolicy = ConfigItem("Update", "CachedPolicy", {}, restart=False)
     updateCachedPublishedAt = ConfigItem("Update", "CachedPublishedAt", "", restart=False)
     updateCachedReleaseUrl = ConfigItem("Update", "CachedReleaseUrl", "", restart=False)
     histories: "UrlHistories"

@@ -1032,6 +1032,7 @@ class SettingInterface(QFrame):
             self,
             on_skip=self._on_skip_update_version,
             on_install=self._on_install_update,
+            can_auto_install_fn=self._can_auto_install_update,
         )
         layout.insertWidget(0, self.update_available_card)
         self._yield_splash_paint()
@@ -1515,16 +1516,26 @@ class SettingInterface(QFrame):
 
     def _consume_failed_update_marker(self) -> None:
         """Surface a one-shot error toast if a previous detached self-update failed."""
+        failed_ver = ""
         try:
+            import json as _json
             from core import acggr_log_dir
             from core.updater import FAILED_MARKER_NAME
 
             marker = acggr_log_dir().joinpath(FAILED_MARKER_NAME)
             if not marker.is_file():
                 return
+            try:
+                raw = _json.loads(marker.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    failed_ver = str(raw.get("version") or "").strip()
+            except ValueError:
+                pass
             marker.unlink(missing_ok=True)
         except OSError:
             return
+        if failed_ver:
+            self._last_failed_update_version = failed_ver
         self._present_toast(
             qtTrId("settings.update.install_failed"), level="error", duration_ms=8000,
         )
@@ -1586,6 +1597,8 @@ class SettingInterface(QFrame):
                 for k, v in raw_i18n.items()
                 if str(k or "").strip() and str(v or "").strip()
             )
+        raw_policy = acggr_cfg.updateCachedPolicy.value
+        policy = raw_policy if isinstance(raw_policy, dict) else {}
         return UpdateInfo(
             version=version,
             notes=str(acggr_cfg.updateCachedNotes.value or ""),
@@ -1594,6 +1607,11 @@ class SettingInterface(QFrame):
             source="cache",
             notes_i18n=pairs,
             channel=str(acggr_cfg.updateCachedChannel.value or "").strip().lower(),
+            min_auto_version=str(policy.get("min_auto_version") or "").strip(),
+            manual_only=bool(policy.get("manual_only")),
+            index_url=str(policy.get("index_url") or "").strip(),
+            runner_url=str(policy.get("runner_url") or "").strip(),
+            runner_sha256=str(policy.get("runner_sha256") or "").strip().lower(),
         )
 
     def _start_update_check(self, *, manual: bool) -> None:
@@ -1719,6 +1737,13 @@ class SettingInterface(QFrame):
         acggr_cfg.updateCachedNotes.value = str(info.notes or "")
         acggr_cfg.updateCachedNotesI18n.value = dict(getattr(info, "notes_i18n", ()) or ())
         acggr_cfg.updateCachedChannel.value = str(getattr(info, "channel", "") or "")
+        acggr_cfg.updateCachedPolicy.value = {
+            "min_auto_version": str(getattr(info, "min_auto_version", "") or ""),
+            "manual_only": bool(getattr(info, "manual_only", False)),
+            "index_url": str(getattr(info, "index_url", "") or ""),
+            "runner_url": str(getattr(info, "runner_url", "") or ""),
+            "runner_sha256": str(getattr(info, "runner_sha256", "") or ""),
+        }
         acggr_cfg.updateCachedPublishedAt.value = str(info.published_at or "")
         acggr_cfg.updateCachedReleaseUrl.value = str(info.release_url or "")
 
@@ -1727,6 +1752,7 @@ class SettingInterface(QFrame):
         acggr_cfg.updateCachedNotes.value = ""
         acggr_cfg.updateCachedNotesI18n.value = {}
         acggr_cfg.updateCachedChannel.value = ""
+        acggr_cfg.updateCachedPolicy.value = {}
         acggr_cfg.updateCachedPublishedAt.value = ""
         acggr_cfg.updateCachedReleaseUrl.value = ""
 
@@ -1781,29 +1807,59 @@ class SettingInterface(QFrame):
             level="info", duration_ms=6000,
         )
 
+    def _can_auto_install_update(self, info) -> bool:
+        """True when local layout AND remote feed policy both allow in-place replacement."""
+        from core.updater import detect_install
+
+        if info is None:
+            return False
+        if getattr(self, "_last_failed_update_version", "") == str(getattr(info, "version", "") or ""):
+            return False
+        allows_fn = getattr(info, "allows_auto_install", None)
+        if callable(allows_fn) and not allows_fn(APP_VERSION):
+            return False
+        return detect_install(
+            str(info.version or ""),
+            index_url=str(getattr(info, "index_url", "") or ""),
+        ).upgradable
+
+    def _active_update_info_for(self, version: str):
+        card = getattr(self, "update_available_card", None)
+        info = getattr(card, "_info", None) if card is not None else None
+        if info is not None and str(getattr(info, "version", "") or "") == version:
+            return info
+        cached = self._cached_update_info()
+        if cached is not None and str(getattr(cached, "version", "") or "") == version:
+            return cached
+        return None
+
     def _on_install_update(self, version: str) -> None:
-        """Install ``version`` and restart into it (CGS flow, detached child).
+        """Install ``version`` and restart into it (CGS flow, detached child)."""
+        from core import acggr_log_dir, conf as core_conf
+        from core.updater import detect_install, fetch_verified_runner, launch_update, payload_for
 
-        The install cannot run in this process: replacing the venv's
-        site-packages under a live interpreter is what forces CGS to wait for
-        the parent PID. So the dialog only *launches* a detached updater, then
-        the app quits normally (``QApplication.quit`` keeps the aria2/atexit
-        hand-over intact) and the child installs the pinned version and
-        relaunches the app.
-        """
-        from core import acggr_log_dir
-        from core.updater import detect_install, launch_update, payload_for
-
-        target = detect_install(version)
-        # ``upgradable`` is the one place the "can this install update itself"
-        # rule lives: a source checkout / frozen bundle / missing uv has no
-        # command, and pretending otherwise would leave a broken payload.
-        if not target.upgradable:
+        info = self._active_update_info_for(version)
+        index_url = str(getattr(info, "index_url", "") or "") if info is not None else ""
+        target = detect_install(version, index_url=index_url)
+        if not target.upgradable or (
+            info is not None
+            and callable(getattr(info, "allows_auto_install", None))
+            and not info.allows_auto_install(APP_VERSION)
+        ):
             self._gui_logger().warning(
                 f"[Settings] self-update unavailable: kind={target.kind} reason={target.reason}")
             self._present_toast(
                 qtTrId("settings.update.install_unsupported"), level="warning", duration_ms=8000)
             return
+
+        hot_runner = None
+        if info is not None and getattr(info, "runner_url", "") and getattr(info, "runner_sha256", ""):
+            hot_runner = fetch_verified_runner(
+                info.runner_url,
+                info.runner_sha256,
+                proxies=getattr(core_conf, "proxies", None) or [],
+                doh_url=acggr_cfg.doh.get_url(),
+            )
 
         import app.restart as restart
 
@@ -1812,7 +1868,7 @@ class SettingInterface(QFrame):
             acggr_log_dir().joinpath(f"update-{version}.log"),
         )
         try:
-            launch_update(payload)
+            launch_update(payload, runner_bytes=hot_runner)
         except OSError:
             self._gui_logger().exception("[Settings] could not start the updater")
             self._present_toast(
@@ -1858,6 +1914,7 @@ class SettingInterface(QFrame):
             on_skip=self._on_skip_update_version,
             on_unskip=self._on_unskip_update_version,
             on_install=self._on_install_update,
+            can_auto_install=self._can_auto_install_update(info),
             is_skipped=True,
         )
         self._skipped_update_dialog = dialog

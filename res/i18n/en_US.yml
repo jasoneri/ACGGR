@@ -642,6 +642,7 @@ settings:
     installing: Installing {version}; the app restarts when done
     notes_empty: No release notes for this version
     notified: Version {version} is available; open Settings to view it
+    open_release_page: Open release page
     skip_version: Skip this version
     skipped_toast: Skipped {version}; the next release will prompt again
     up_to_date: Up to date ({version})

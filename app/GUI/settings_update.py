@@ -1,16 +1,4 @@
-"""Update prompts for the Settings page: the "new version" banner and the manual
-"check for update" row.
-
-UI-only module: ``core.update`` owns the version decision and ``core.updater`` owns
-the install command. Nothing here touches the network, the config store or a thread --
-the checker, install launch, "skip this version" persistence and InfoBar feedback
-belong to ``SettingInterface``; keeping the widgets dumb makes them smoke-testable.
-
-The banner is a ``PrimaryPushSettingCard`` whose trailing (accent) button opens a
-custom modal with the release notes, "skip this version" parked on the left. The
-primary action *installs*: ``on_install`` launches ``core.updater`` (detached process
-that waits for this interpreter to exit); the dialog itself never runs a command.
-"""
+"""Update prompts for the Settings page: top "new version" banner, details dialog, and manual check row."""
 from __future__ import annotations
 
 import html
@@ -18,8 +6,8 @@ import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, qtTrId
-from PySide6.QtGui import QColor
+from PySide6.QtCore import Qt, QUrl, qtTrId
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import QHBoxLayout, QWidget
 from qfluentwidgets import (
     FluentIcon as FIF,
@@ -231,12 +219,13 @@ def _render_notes_html(notes: str, *, dark: bool) -> str:
     )
 
 
-class UpdateAvailableCard(PrimaryPushSettingCard):
-    """Top-of-page banner: "a newer acggr exists" plus a details button.
+def _open_external_release_url(url: str) -> None:
+    if url:
+        QDesktopServices.openUrl(QUrl(url))
 
-    Hidden by default so an offline launch, an up-to-date build and a skipped
-    version look identical: no banner, no placeholder row.
-    """
+
+class UpdateAvailableCard(PrimaryPushSettingCard):
+    """Top-of-page banner: "a newer acggr exists" plus a details button."""
 
     def __init__(
         self,
@@ -244,6 +233,8 @@ class UpdateAvailableCard(PrimaryPushSettingCard):
         *,
         on_skip: Callable[[str], None] | None = None,
         on_install: Callable[[str], None] | None = None,
+        can_auto_install_fn: Callable[[UpdateInfo], bool] | None = None,
+        on_open_release: Callable[[str], None] | None = None,
     ):
         super().__init__(
             text=qtTrId("settings.update.view_details"),
@@ -255,60 +246,41 @@ class UpdateAvailableCard(PrimaryPushSettingCard):
         self.setObjectName("UpdateAvailableCard")
         self._on_skip = on_skip
         self._on_install = on_install
+        self._can_auto_install_fn = can_auto_install_fn
+        self._on_open_release = on_open_release
         self._info: UpdateInfo | None = None
         self._dialog: UpdateDetailsDialog | None = None
-        # ``clicked`` (not ``button.clicked``): PushSettingCard already forwards
-        # the trailing button's signal, so the card stays wireable even if qfw
-        # ever swaps the widget behind that button.
         self.clicked.connect(self._show_details)
-        # The cleared state *is* the initial state (hidden + empty texts), so a
-        # later clear_update cannot drift from what construction looks like.
         self.clear_update()
 
     def apply_update(self, info: UpdateInfo, *, current_version: str) -> None:
-        """Fill the banner from ``info`` and reveal it.
-
-        Idempotent: a re-check (the user pressed "检查更新" again) only rewrites
-        the two texts. The widget, its layout and the button signal are never
-        rebuilt, so repeat calls cannot double-connect the details button.
-        """
+        """Fill the banner from ``info`` and reveal it."""
         self._info = info
         self.setTitle(qtTrId("settings.update.available_title").format(version=info.version))
         self.setContent(_hint_text(current_version, info.published_at))
         self.show()
 
     def clear_update(self) -> None:
-        """Hide and forget the last result (up to date, skipped, offline).
-
-        The texts are blanked, not just the widget hidden: a hidden widget can
-        still be read by accessibility tooling (and by the screenshot helper),
-        and it must not advertise a version the user already dismissed.
-        """
+        """Hide and blank the last update result."""
         self._info = None
         self.setTitle("")
         self.setContent("")
         self.hide()
 
     def _show_details(self) -> None:
-        """Open one modal details box, and never two.
-
-        The button is disabled for the whole ``exec()``: a modal box does not
-        block the rest of the UI in a way that prevents a second click landing
-        on this button, and two boxes would stack two masks over the window.
-        """
         info = self._info
         if info is None or self._dialog is not None:
             return
         self.button.setEnabled(False)
+        can_auto = True if self._can_auto_install_fn is None else bool(self._can_auto_install_fn(info))
         dialog = UpdateDetailsDialog(
             info,
             self.window(),
             on_skip=self._on_skip,
             on_install=self._on_install,
+            can_auto_install=can_auto,
+            on_open_release=self._on_open_release,
         )
-        # Held in an attribute for the lifetime of the modal loop: a local-only
-        # reference lets PySide6 drop the Python wrapper while C++ still shows
-        # the box.
         self._dialog = dialog
 
         def _on_closed(_code: int = 0, dlg=dialog) -> None:
@@ -322,20 +294,10 @@ class UpdateAvailableCard(PrimaryPushSettingCard):
 
 
 class UpdateDetailsDialog(InWindowModalLayer):
-    """In-window release-notes scrim box for one ``UpdateInfo``.
+    """In-window release-notes scrim box for one ``UpdateInfo``."""
 
-    ``InWindowModalLayer`` rather than ``QMessageBox``: the notes need a
-    scrollable read-only area rendered as Markdown, and the third action ("skip
-    this version") has no place in a stock message box.
-
-    ``parent`` is positional and required: the scrim is sized from the host
-    window (``parent.width()``), so ``None`` fails immediately here.
-    """
-
-    #: Preferred and maximum dialog body width; clamps dynamically to narrow host windows.
     WIDTH = 560
     MAX_WIDTH = 680
-    #: Notes reading area: never a one-line sliver, never taller than the host allows.
     MIN_NOTES_HEIGHT = 120
     MAX_NOTES_HEIGHT = 380
 
@@ -347,6 +309,8 @@ class UpdateDetailsDialog(InWindowModalLayer):
         on_skip: Callable[[str], None] | None = None,
         on_unskip: Callable[[str], None] | None = None,
         on_install: Callable[[str], None] | None = None,
+        on_open_release: Callable[[str], None] | None = None,
+        can_auto_install: bool = True,
         is_skipped: bool = False,
         lang: str | None = None,
     ):
@@ -355,6 +319,8 @@ class UpdateDetailsDialog(InWindowModalLayer):
         self._on_skip = on_skip
         self._on_unskip = on_unskip
         self._on_install = on_install
+        self._on_open_release = on_open_release or _open_external_release_url
+        self._can_auto_install = bool(can_auto_install)
         self._is_skipped = bool(is_skipped)
         self._channel = _resolve_update_channel(info)
 
@@ -415,9 +381,10 @@ class UpdateDetailsDialog(InWindowModalLayer):
         self.viewLayout.addLayout(self.headerLayout)
         self.viewLayout.addWidget(self.browser)
 
-        # The primary action is the update itself, not a page to read. Dismissal is
-        # covered by the close icon above; there is no separate "later" button.
-        self.yesButton.setText(qtTrId("settings.update.install_now"))
+        if self._can_auto_install:
+            self.yesButton.setText(qtTrId("settings.update.install_now"))
+        else:
+            self.yesButton.setText(qtTrId("settings.update.open_release_page"))
         self.cancelButton.hide()
         # Skipping/unskipping a version is a decision, not a way to close the
         # box, so it stays parked on the far left.
@@ -499,16 +466,11 @@ class UpdateDetailsDialog(InWindowModalLayer):
             max(self.MIN_NOTES_HEIGHT, min(needed, cap)))
 
     def validate(self) -> bool:
-        """Hand the install off, then let the box accept.
-
-        Hooked into ``validate`` (called by ``InWindowModalLayer`` before
-        ``accept``) instead of ``yesButton.clicked``: the qfw click handler is
-        private, and validate runs inside it -- the launch happens before the
-        dialog closes, without re-wiring the accept path.
-
-        The callback is fire-and-forget: it spawns the detached updater and asks
-        the app to quit. Returning ``True`` only means "close this box".
-        """
+        """Execute primary CTA (in-place install when supported, else release page fallback)."""
+        if not self._can_auto_install:
+            if self._on_open_release is not None:
+                self._on_open_release(self._info.page_url)
+            return True
         version = str(self._info.version or "")
         if self._on_install is not None and version:
             self._on_install(version)
