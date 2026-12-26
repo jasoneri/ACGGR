@@ -1513,6 +1513,22 @@ class SettingInterface(QFrame):
             except RuntimeError:
                 continue  # already reaped by Qt
 
+    def _consume_failed_update_marker(self) -> None:
+        """Surface a one-shot error toast if a previous detached self-update failed."""
+        try:
+            from core import acggr_log_dir
+            from core.updater import FAILED_MARKER_NAME
+
+            marker = acggr_log_dir().joinpath(FAILED_MARKER_NAME)
+            if not marker.is_file():
+                return
+            marker.unlink(missing_ok=True)
+        except OSError:
+            return
+        self._present_toast(
+            qtTrId("settings.update.install_failed"), level="error", duration_ms=8000,
+        )
+
     def _auto_check_for_update(self) -> None:
         """Startup probe: paint the cached answer, hit the network only if stale.
 
@@ -1521,6 +1537,7 @@ class SettingInterface(QFrame):
         runs only when the TTL expired, so a launch loop of quick restarts makes
         exactly one request per day.
         """
+        self._consume_failed_update_marker()
         from core.update import update_check_enabled
 
         if not update_check_enabled():
@@ -1561,12 +1578,22 @@ class SettingInterface(QFrame):
             return None
         if not is_update_available(APP_VERSION, version):
             return None
+        raw_i18n = acggr_cfg.updateCachedNotesI18n.value
+        pairs: tuple[tuple[str, str], ...] = ()
+        if isinstance(raw_i18n, dict):
+            pairs = tuple(
+                (str(k).strip(), str(v).strip())
+                for k, v in raw_i18n.items()
+                if str(k or "").strip() and str(v or "").strip()
+            )
         return UpdateInfo(
             version=version,
             notes=str(acggr_cfg.updateCachedNotes.value or ""),
             published_at=str(acggr_cfg.updateCachedPublishedAt.value or ""),
             release_url=str(acggr_cfg.updateCachedReleaseUrl.value or ""),
             source="cache",
+            notes_i18n=pairs,
+            channel=str(acggr_cfg.updateCachedChannel.value or "").strip().lower(),
         )
 
     def _start_update_check(self, *, manual: bool) -> None:
@@ -1690,12 +1717,16 @@ class SettingInterface(QFrame):
     def _cache_update_info(self, info) -> None:
         acggr_cfg.updateCachedVersion.value = str(info.version or "")
         acggr_cfg.updateCachedNotes.value = str(info.notes or "")
+        acggr_cfg.updateCachedNotesI18n.value = dict(getattr(info, "notes_i18n", ()) or ())
+        acggr_cfg.updateCachedChannel.value = str(getattr(info, "channel", "") or "")
         acggr_cfg.updateCachedPublishedAt.value = str(info.published_at or "")
         acggr_cfg.updateCachedReleaseUrl.value = str(info.release_url or "")
 
     def _clear_cached_update(self) -> None:
         acggr_cfg.updateCachedVersion.value = ""
         acggr_cfg.updateCachedNotes.value = ""
+        acggr_cfg.updateCachedNotesI18n.value = {}
+        acggr_cfg.updateCachedChannel.value = ""
         acggr_cfg.updateCachedPublishedAt.value = ""
         acggr_cfg.updateCachedReleaseUrl.value = ""
 
@@ -3142,7 +3173,7 @@ class AcggrMainWindow(ScriptWindowBase):
                 self._log_update_warning(":/carbon-upgrade.svg missing; badge skipped")
                 return False
             badge = CustomBadge.make_ani_icon(
-                self.navigationInterface, icon, size=(18, 18), target=target)
+                self.navigationInterface, icon, size=(15, 15), target=target, inside_top=True)
         except Exception:  # noqa: BLE001 - a badge must never break startup
             self._log_update_warning("badge unavailable", with_traceback=True)
             return False

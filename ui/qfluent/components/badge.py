@@ -30,13 +30,14 @@ class ClickableIconInfoBadge(IconInfoBadge):
 
 class _BadgeAnchor(QObject):
     """Tracks target widget movement and repositions badge via mapTo."""
-    def __init__(self, target, badge, parent_widget, pos, division=2):
+    def __init__(self, target, badge, parent_widget, pos, division=2, *, inside_top=False):
         super().__init__(badge)
         self.target = target
         self.badge = badge
         self.parent_widget = parent_widget
         self.pos = pos
         self.division = division
+        self.inside_top = bool(inside_top)
         target.installEventFilter(self)
         if target.parentWidget():
             target.parentWidget().installEventFilter(self)
@@ -49,8 +50,12 @@ class _BadgeAnchor(QObject):
     def calc_position(self):
         tr = self.target.rect().topRight()
         mapped = self.target.mapTo(self.parent_widget, tr)
-        x = mapped.x() - int(self.badge.width() // self.division)
-        y = mapped.y() - self.badge.height() // 2
+        if self.inside_top:
+            x = mapped.x() - self.badge.width()
+            y = mapped.y() + 2
+        else:
+            x = mapped.x() - int(self.badge.width() // self.division)
+            y = mapped.y() - self.badge.height() // 2
         # Keep the bubble inside its host. A collapsed nav rail is only ~48px
         # wide, so "item right edge + half a badge" hangs past the parent rect
         # and Qt clips it -- a half-drawn badge reads as a rendering bug. The
@@ -88,7 +93,7 @@ class CustomBadge:
 
     @classmethod
     def make_ani_icon(cls, parent, icon, size=None, target=None, level="success",
-                      pos=InfoBadgePosition.TOP_RIGHT):
+                      pos=InfoBadgePosition.TOP_RIGHT, *, inside_top=False):
         """Glyph-only badge: the icon itself is the badge, no circle behind it.
 
         Deliberately NOT ``IconInfoBadge``: that class paints a filled ellipse
@@ -105,7 +110,7 @@ class CustomBadge:
         label.setFixedSize(sz)
         label.setScaledContents(True)
         label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        anchor = _BadgeAnchor(t, label, parent, pos)
+        anchor = _BadgeAnchor(t, label, parent, pos, inside_top=inside_top)
         label.move(anchor.calc_position())
         label._anchor = anchor
         breathing = BreathingEffect(label, duration_ms=1500, min_opacity=0.4, max_opacity=1.0)

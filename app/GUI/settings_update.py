@@ -13,6 +13,7 @@ that waits for this interpreter to exit); the dialog itself never runs a command
 """
 from __future__ import annotations
 
+import html
 import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING
@@ -29,6 +30,7 @@ from qfluentwidgets import (
     SubtitleLabel,
     TextBrowser,
     TransparentToolButton,
+    isDarkTheme,
     setCustomStyleSheet,
 )
 
@@ -52,6 +54,12 @@ _ISO_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
 #: Commit SHA suffix the release tooling appends to every generated note, e.g.
 #: ``... (0123456789abcdef0123456789abcdef01234567)``.
 _COMMIT_SUFFIX_RE = re.compile(r"\s*\(\s*[0-9a-f]{40}.*\)")
+#: Redundant top-level version heading (``## acggr-py `v0.1.3```), already shown in the modal title.
+_LEADING_VERSION_HEADING_RE = re.compile(
+    r"^\s*##\s+(?:acggr(?:-py)?\s+)?`?v?\d+(?:\.\d+)*[^`\n]*`?\s*(?:\([^)\n]+\))?\s*\n*",
+    re.IGNORECASE,
+)
+_INLINE_TOKEN_RE = re.compile(r"`([^`\n]+)`|\[([^\]\n]+)\]\((https?://[^\s)]+)\)|\*\*([^*\n]+)\*\*")
 
 
 def _is_prerelease_version(version: str) -> bool:
@@ -111,18 +119,116 @@ def _hint_text(current_version: str, published_at: str) -> str:
 
 
 def _clean_notes(notes: str) -> str:
-    """Release body -> the part a user wants to read in a 360px box.
+    """Release body -> the part a user wants to read in a compact dialog box.
 
-    Two steps, both from the previous GUI:
-
-    - everything after a ``---`` rule is release-tooling footer (asset list,
-      checksum table), not notes;
-    - a trailing ``(40-hex-sha)`` is bookkeeping a reader cannot use.
+    - strips a redundant leading ``## acggr-py vX.Y.Z`` heading (already in the dialog header);
+    - drops everything after a ``---`` rule (asset list / checksum footer);
+    - strips trailing ``(40-hex-sha)`` bookkeeping suffixes.
     """
     note = str(notes or "").strip()
     note = note.split("\n---")[0]
+    note = _LEADING_VERSION_HEADING_RE.sub("", note, count=1)
     note = _COMMIT_SUFFIX_RE.sub("", note)
     return note.strip()
+
+
+def _format_inline_md(text: str, *, code_bg: str, code_fg: str, link_fg: str) -> str:
+    parts: list[str] = []
+    pos = 0
+    for match in _INLINE_TOKEN_RE.finditer(text):
+        if match.start() > pos:
+            parts.append(html.escape(text[pos:match.start()]))
+        code_span, link_label, link_url, bold_span = match.groups()
+        if code_span is not None:
+            escaped_code = html.escape(code_span)
+            parts.append(
+                f"<span style=\"font-family:'Cascadia Mono','Consolas','Segoe UI',monospace;"
+                f" font-size:12px; font-weight:600; background-color:{code_bg};"
+                f" color:{code_fg};#\">&nbsp;{escaped_code}&nbsp;</span>".replace(";#\"", "\"")
+            )
+        elif link_label is not None and link_url is not None:
+            parts.append(
+                f"<a href=\"{html.escape(link_url, quote=True)}\""
+                f" style=\"color:{link_fg}; text-decoration:none; font-weight:600;\">"
+                f"{html.escape(link_label)}</a>"
+            )
+        elif bold_span is not None:
+            parts.append(f"<b>{html.escape(bold_span)}</b>")
+        pos = match.end()
+    if pos < len(text):
+        parts.append(html.escape(text[pos:]))
+    return "".join(parts)
+
+
+def _render_notes_html(notes: str, *, dark: bool) -> str:
+    """Render cleaned Markdown release notes as spaced, Fluent-styled Qt rich HTML."""
+    heading_fg = "#f8fafc" if dark else "#0f172a"
+    group_fg = "#38bdf8" if dark else "#0369a1"
+    body_fg = "#e2e8f0" if dark else "#1e293b"
+    bullet_fg = "#2dd4bf" if dark else "#0d9488"
+    code_bg = "#334155" if dark else "#dbeafe"
+    code_fg = "#f8fafc" if dark else "#0c4a6e"
+    link_fg = "#38bdf8" if dark else "#0284c7"
+
+    blocks: list[str] = []
+    first_group = True
+    for raw in notes.splitlines():
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("### "):
+            label = _format_inline_md(
+                stripped[4:].strip(), code_bg=code_bg, code_fg=code_fg, link_fg=link_fg
+            )
+            blocks.append(
+                f"<div style=\"margin-top:2px; margin-bottom:8px; font-size:14px;"
+                f" font-weight:700; color:{heading_fg};\">{label}</div>"
+            )
+            continue
+        if stripped.startswith("## "):
+            label = _format_inline_md(
+                stripped[3:].strip(), code_bg=code_bg, code_fg=code_fg, link_fg=link_fg
+            )
+            blocks.append(
+                f"<div style=\"margin-top:4px; margin-bottom:8px; font-size:15px;"
+                f" font-weight:700; color:{heading_fg};\">{label}</div>"
+            )
+            continue
+        sub_match = re.match(r"^\s{2,}[+*-]\s+(.+)$", raw)
+        if sub_match:
+            item = _format_inline_md(
+                sub_match.group(1).strip(), code_bg=code_bg, code_fg=code_fg, link_fg=link_fg
+            )
+            blocks.append(
+                f"<div style=\"margin-left:12px; margin-top:3px; margin-bottom:6px;"
+                f" font-size:13px; line-height:145%; color:{body_fg};\">"
+                f"<span style=\"color:{bullet_fg}; font-weight:700;\">•</span>&nbsp; {item}</div>"
+            )
+            continue
+        top_match = re.match(r"^[+*-]\s+(.+)$", raw)
+        if top_match:
+            top_margin = "4px" if first_group else "12px"
+            first_group = False
+            group = _format_inline_md(
+                top_match.group(1).strip(), code_bg=code_bg, code_fg=code_fg, link_fg=link_fg
+            )
+            blocks.append(
+                f"<div style=\"margin-top:{top_margin}; margin-bottom:4px; font-size:13.5px;"
+                f" font-weight:700; color:{group_fg};\">{group}</div>"
+            )
+            continue
+        para = _format_inline_md(stripped, code_bg=code_bg, code_fg=code_fg, link_fg=link_fg)
+        blocks.append(
+            f"<div style=\"margin-top:4px; margin-bottom:6px; font-size:13px;"
+            f" line-height:145%; color:{body_fg};\">{para}</div>"
+        )
+
+    inner = "\n".join(blocks)
+    return (
+        "<div style=\"font-family:'Segoe UI','Microsoft YaHei UI','Microsoft YaHei','PingFang SC',sans-serif;"
+        " padding-bottom:6px;\">"
+        f"{inner}</div>"
+    )
 
 
 class UpdateAvailableCard(PrimaryPushSettingCard):
@@ -226,12 +332,12 @@ class UpdateDetailsDialog(InWindowModalLayer):
     window (``parent.width()``), so ``None`` fails immediately here.
     """
 
-    #: Preferred dialog body width; the notes box gets it minus the 24px view
-    #: margins. A wider host window wins (see ``__init__``).
+    #: Preferred and maximum dialog body width; clamps dynamically to narrow host windows.
     WIDTH = 560
-    #: Notes reading area: never a one-line sliver, never taller than the box.
+    MAX_WIDTH = 680
+    #: Notes reading area: never a one-line sliver, never taller than the host allows.
     MIN_NOTES_HEIGHT = 120
-    MAX_NOTES_HEIGHT = 360
+    MAX_NOTES_HEIGHT = 380
 
     def __init__(
         self,
@@ -292,27 +398,22 @@ class UpdateDetailsDialog(InWindowModalLayer):
         self.headerLayout.addWidget(self.closeButton, 0, Qt.AlignVCenter)
 
         self.browser = TextBrowser(self)
+        self.browser.setObjectName("UpdateNotesBrowser")
         # Notes carry links (compare-URL, issue refs). Handing them to the OS
         # browser keeps this box a read-only summary instead of turning it into
         # an embedded browser with no back button.
         self.browser.setOpenExternalLinks(True)
+        self._apply_browser_chrome()
         active_lang = res.resolve_language(lang or res.lang)
-        raw_notes = (
+        self._raw_notes = (
             info.notes_for(active_lang)
             if hasattr(info, "notes_for")
             else str(info.notes or "")
         )
-        self._fill_notes(raw_notes)
+        self._fill_notes(self._raw_notes)
 
         self.viewLayout.addLayout(self.headerLayout)
         self.viewLayout.addWidget(self.browser)
-
-        # Same sizing rule as the previous GUI: the box covers most of the host
-        # window, but never shrinks below the width the notes were laid out for.
-        min_width = int(parent.width() * 0.8)
-        self.widget.setMinimumWidth(min_width)
-        width = max(self.WIDTH, min_width)
-        self.widget.setFixedWidth(width)
 
         # The primary action is the update itself, not a page to read. Dismissal is
         # covered by the close icon above; there is no separate "later" button.
@@ -335,38 +436,67 @@ class UpdateDetailsDialog(InWindowModalLayer):
         self.buttonLayout.setStretch(primary_index, 0)
         self.buttonLayout.insertStretch(primary_index, 1)
 
-        self._fit_notes_height(width)
+        self._sync_card_size()
+
+    def _apply_browser_chrome(self) -> None:
+        light_qss = (
+            "TextBrowser#UpdateNotesBrowser {"
+            " background-color: rgba(248, 250, 252, 0.92);"
+            " border: 1px solid rgba(15, 23, 42, 0.10);"
+            " border-radius: 8px;"
+            " padding: 6px 10px;"
+            " }"
+        )
+        dark_qss = (
+            "TextBrowser#UpdateNotesBrowser {"
+            " background-color: rgba(15, 23, 42, 0.45);"
+            " border: 1px solid rgba(255, 255, 255, 0.09);"
+            " border-radius: 8px;"
+            " padding: 6px 10px;"
+            " }"
+        )
+        setCustomStyleSheet(self.browser, light_qss, dark_qss)
+
+    def _apply_theme(self, _theme=None) -> None:
+        if hasattr(self, "browser"):
+            self._apply_browser_chrome()
+            self._fill_notes(getattr(self, "_raw_notes", ""))
+            self._sync_card_size()
+
+    def sync_host_geometry(self) -> None:
+        super().sync_host_geometry()
+        if hasattr(self, "browser"):
+            self._sync_card_size()
+
+    def _sync_card_size(self) -> None:
+        parent = self.parentWidget()
+        host_w = parent.width() if parent is not None and parent.width() > 0 else (self.WIDTH + 48)
+        host_h = parent.height() if parent is not None and parent.height() > 0 else 760
+        avail_w = max(300, host_w - 48)
+        preferred_w = min(self.MAX_WIDTH, max(self.WIDTH, int(host_w * 0.62)))
+        width = min(avail_w, preferred_w)
+        self.widget.setMinimumWidth(width)
+        self.widget.setMaximumWidth(width)
+        self.widget.setFixedWidth(width)
+        avail_notes_h = max(self.MIN_NOTES_HEIGHT, min(self.MAX_NOTES_HEIGHT, host_h - 215))
+        self._fit_notes_height(width, max_height=avail_notes_h)
 
     def _fill_notes(self, notes: str) -> None:
-        """Markdown into the browser, with a plain-text path as a safety net.
-
-        Qt's own ``setMarkdown`` renders the headings/bullets the release tooling
-        emits; no third-party Markdown dependency is added for one dialog. An
-        empty body is a real state (some releases ship no notes) and gets its
-        own wording instead of a blank box.
-        """
+        """Render cleaned Markdown notes into Fluent-styled rich HTML."""
         note = _clean_notes(notes)
         if not note:
             self.browser.setPlainText(qtTrId("settings.update.notes_empty"))
             return
-        try:
-            self.browser.setMarkdown(note)
-        except AttributeError:  # Qt build without QTextDocument::setMarkdown
-            self.browser.setPlainText(note)
+        self.browser.setHtml(_render_notes_html(note, dark=isDarkTheme()))
 
-    def _fit_notes_height(self, width: int) -> None:
-        """Grow to the content, but cap it.
-
-        The layout height is computed once from the document: a fixed height is
-        what keeps the buttons on screen for a long changelog while the notes
-        area scrolls. ``setTextWidth`` is applied here because the real viewport
-        width is not known before the dialog is shown.
-        """
+    def _fit_notes_height(self, width: int, *, max_height: int | None = None) -> None:
+        """Grow to the content, clamped to the current viewport height."""
+        cap = self.MAX_NOTES_HEIGHT if max_height is None else max_height
         document = self.browser.document()
-        document.setTextWidth(min(width, 520))
-        needed = int(document.size().height()) + 12
+        document.setTextWidth(max(220, width - 76))
+        needed = int(document.size().height()) + 16
         self.browser.setFixedHeight(
-            max(self.MIN_NOTES_HEIGHT, min(needed, self.MAX_NOTES_HEIGHT)))
+            max(self.MIN_NOTES_HEIGHT, min(needed, cap)))
 
     def validate(self) -> bool:
         """Hand the install off, then let the box accept.

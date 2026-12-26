@@ -32,6 +32,8 @@ EXIT_NOTHING_INSTALLED = 3
 EXIT_UNEXPECTED = 9
 
 REQUIRED_KEYS = ("parent_pid", "install", "relaunch", "log", "version")
+FAILED_MARKER_NAME = "update_failed.json"
+OFFICIAL_PYPI_SIMPLE = "https://pypi.org/simple"
 
 #: ``STILL_ACTIVE`` from ``GetExitCodeProcess``.
 _STILL_ACTIVE = 259
@@ -67,22 +69,13 @@ def _log(log_path: pathlib.Path, message: str) -> None:
 
 
 def _pid_alive_windows(pid: int) -> bool | None:
-    """``psutil`` when importable, otherwise a direct ``OpenProcess`` probe.
+    """Direct ``OpenProcess`` probe via stdlib ``ctypes``.
 
-    ``psutil`` is a project dependency but *not* a stdlib one, and this helper
-    may outlive the environment that provided it -- hence the ctypes fallback.
+    Deliberately avoids importing ``psutil``: importing any third-party ``.pyd``
+    maps files inside ``site-packages`` and blocks ``uv tool install --force``
+    from replacing the virtualenv directory on Windows (``os error 5``).
     ``None`` means "this platform could not answer", never "dead".
     """
-    try:
-        import psutil
-    except ImportError:
-        psutil = None
-    if psutil is not None:
-        try:
-            return bool(psutil.pid_exists(pid))
-        except Exception:
-            pass
-
     try:
         import ctypes
     except ImportError:
@@ -141,6 +134,10 @@ def _wait_for_exit(pid: int, log_path: pathlib.Path) -> None:
             return
         if not alive:
             _log(log_path, f"parent {pid} is gone")
+            if os.name == "nt":
+                # Allow outer venv redirector (Scripts\pythonw.exe) and launcher
+                # trampoline (acggr.exe) to finish kernel handle teardown.
+                time.sleep(0.35)
             return
         time.sleep(WAIT_INTERVAL)
     _log(log_path, f"parent {pid} still alive after {WAIT_LIMIT:.0f}s; continuing anyway")
@@ -202,6 +199,53 @@ def _pause_if_console() -> None:
         pass
 
 
+def _uv_pypi_fallback_argv(install: list[str]) -> list[str] | None:
+    """Build an official-PyPI fallback command for ``uv tool install`` when a mirror lags."""
+    if len(install) < 4:
+        return None
+    exe_stem = pathlib.Path(install[0]).stem.lower()
+    if exe_stem != "uv" or install[1:3] != ["tool", "install"]:
+        return None
+    if OFFICIAL_PYPI_SIMPLE in install:
+        return None
+    return [*install, "--index", OFFICIAL_PYPI_SIMPLE, "--index-strategy", "unsafe-best-match"]
+
+
+def _write_failure_marker(log_path: pathlib.Path, version: str, exit_code: int) -> None:
+    marker = log_path.parent / FAILED_MARKER_NAME
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(
+            json.dumps(
+                {
+                    "version": version,
+                    "exit_code": int(exit_code),
+                    "log": str(log_path),
+                    "timestamp": _stamp(),
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _clear_failure_marker(log_path: pathlib.Path) -> None:
+    try:
+        (log_path.parent / FAILED_MARKER_NAME).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _has_interactive_console() -> bool:
+    try:
+        return sys.stdin is not None and bool(sys.stdin.isatty())
+    except (ValueError, OSError):
+        return False
+
+
 def _run(payload: dict) -> int:
     log_path = pathlib.Path(str(payload["log"]))
     home = pathlib.Path.home()
@@ -219,10 +263,25 @@ def _run(payload: dict) -> int:
 
     code = _install(install, log_path, home)
     if code != 0:
+        fallback = _uv_pypi_fallback_argv(install)
+        if fallback is not None:
+            _log(log_path, "primary install failed; retrying with official PyPI index fallback")
+            if os.name == "nt":
+                time.sleep(0.5)
+            code = _install(fallback, log_path, home)
+
+    if code != 0:
+        _write_failure_marker(log_path, version, code)
         _log(log_path, f"update failed (exit {code}), see {log_path}")
-        _pause_if_console()
+        if _has_interactive_console():
+            _pause_if_console()
+        elif relaunch and pathlib.Path(relaunch[0]).is_file():
+            # Headless / windowless fallback: reopen the surviving install so the
+            # user is never left staring at an empty desktop and sees the error toast.
+            _relaunch(relaunch, log_path, home)
         return EXIT_INSTALL_FAILED
 
+    _clear_failure_marker(log_path)
     if not relaunch:
         _log(log_path, "install done; no relaunch command supplied")
         return EXIT_OK

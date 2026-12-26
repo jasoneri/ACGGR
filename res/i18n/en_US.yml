@@ -636,9 +636,9 @@ settings:
     close: Close
     dialog_preview: 📫 Preview 🧪 {version}
     dialog_stable: 📫 Stable ⭐️ {version}
-    install_failed: Could not start the updater; see the log
+    install_failed: Automatic update failed; check the log or update manually
     install_now: Update now
-    install_unsupported: Running from a source checkout; update manually
+    install_unsupported: This launch environment cannot update itself in place; update manually
     installing: Installing {version}; the app restarts when done
     notes_empty: No release notes for this version
     notified: Version {version} is available; open Settings to view it

@@ -112,6 +112,7 @@ class UpdateInfo:
     release_url: str = RELEASE_PAGE_URL
     source: str = ""
     notes_i18n: tuple[tuple[str, str], ...] = ()
+    channel: str = ""
 
     @property
     def page_url(self) -> str:
@@ -256,6 +257,7 @@ def parse_feed(payload: object) -> Optional[UpdateInfo]:
         return None
     raw_notes = str(data.get("notes") or data.get("body") or data.get("changelog") or "")
     pairs = _normalize_notes_i18n(data.get("notes_i18n"))
+    raw_channel = str(data.get("channel") or "").strip().lower()
     return UpdateInfo(
         version=version,
         notes=raw_notes,
@@ -263,6 +265,7 @@ def parse_feed(payload: object) -> Optional[UpdateInfo]:
         release_url=str(data.get("release_url") or data.get("url") or "") or RELEASE_PAGE_URL,
         source="feed",
         notes_i18n=pairs,
+        channel=raw_channel,
     )
 
 
@@ -278,6 +281,7 @@ def _release_from_api(entry: object) -> Optional[UpdateInfo]:
         published_at=str(entry.get("published_at") or ""),
         release_url=str(entry.get("html_url") or "") or RELEASE_PAGE_URL,
         source="releases-api",
+        channel="preview" if entry.get("prerelease") else "stable",
     )
 
 

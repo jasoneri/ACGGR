@@ -41,9 +41,13 @@ DIST_CANDIDATES = (DEFAULT_DIST, "acggr")
 #: The payload is written next to the log, so a user reporting a failed update
 #: can hand over both the transcript and the exact command that was attempted.
 PAYLOAD_NAME = "update_payload.json"
+STAGED_RUNNER_NAME = "self_update_runner.py"
+FAILED_MARKER_NAME = "update_failed.json"
 
 _UV_TOOL_MARKER = "/uv/tools/"
 _UV_TOOL_ENV = "UV_TOOL_DIR"
+_UV_CACHE_ENV = "UV_CACHE_DIR"
+_UV_EPHEMERAL_MARKERS = ("/uv/cache/", "/archive-v0/", "/builds-v0/")
 _PIPX_MARKER = "/pipx/venvs/"
 
 
@@ -165,6 +169,70 @@ def _pipx_tool_name(exe_path: str) -> str | None:
     return _tool_from_layout(exe_path, (_PIPX_MARKER,))
 
 
+def _is_uv_ephemeral(exe_path: str) -> bool:
+    """True when *exe_path* runs from an ephemeral ``uvx`` / ``uv tool run`` cache."""
+    lowered = exe_path.lower()
+    if any(marker in lowered for marker in _UV_EPHEMERAL_MARKERS):
+        return True
+    cache_dir = str(os.environ.get(_UV_CACHE_ENV, "") or "").strip()
+    if cache_dir:
+        prefix = _norm(cache_dir).rstrip("/").lower() + "/"
+        if lowered.startswith(prefix):
+            return True
+    return False
+
+
+def _resolve_helper_python(explicit: str | None = None) -> tuple[str, bool]:
+    """Return ``(interpreter_path, isolated_outside_venv)`` for ``self_update.py``.
+
+    On Windows, spawning ``sys.executable`` inside ``<UV_TOOL_DIR>/acggr-py`` keeps
+    an open OS image lock on ``Scripts/pythonw.exe`` and loads ``pyvenv.cfg`` from
+    the very directory ``uv tool install --force`` is about to delete (``os error 5``).
+    Using the base interpreter from ``sys.base_prefix`` with ``-I`` avoids touching
+    a single file or directory inside the target tool venv.
+    """
+    if explicit:
+        return explicit, False
+
+    prefix_norm = _norm(sys.prefix).rstrip("/").lower() + "/"
+    offscreen = str(os.environ.get("QT_QPA_PLATFORM", "")).strip().lower().startswith("offscreen")
+
+    candidates: list[pathlib.Path] = []
+    base_exe = str(getattr(sys, "_base_executable", "") or "").strip()
+    if base_exe:
+        bp = pathlib.Path(base_exe)
+        if os.name == "nt":
+            preferred = "pythonw.exe" if offscreen else "python.exe"
+            alt = "python.exe" if offscreen else "pythonw.exe"
+            candidates.append(bp.with_name(preferred))
+            candidates.append(bp.with_name(alt))
+        candidates.append(bp)
+
+    base_dir = pathlib.Path(sys.base_prefix)
+    if os.name == "nt":
+        preferred = "pythonw.exe" if offscreen else "python.exe"
+        alt = "python.exe" if offscreen else "pythonw.exe"
+        candidates.append(base_dir / preferred)
+        candidates.append(base_dir / alt)
+    else:
+        candidates.append(base_dir / "bin" / "python3")
+        candidates.append(base_dir / "bin" / "python")
+
+    for candidate in candidates:
+        try:
+            exists = candidate.is_file()
+        except OSError:
+            exists = False
+        if not exists:
+            continue
+        cand_norm = _norm(candidate).lower()
+        outside = (sys.prefix == sys.base_prefix) or (not cand_norm.startswith(prefix_norm))
+        if outside:
+            return str(candidate), True
+
+    return sys.executable, False
+
+
 def detect_install(version: str, *, exe: str | None = None) -> InstallTarget:
     """Decide how *version* should be installed for the running environment.
 
@@ -174,6 +242,13 @@ def detect_install(version: str, *, exe: str | None = None) -> InstallTarget:
     interpreter = _norm(exe or sys.executable)
     dist, direct_url = _dist_info()
     pinned = f"{dist}=={version}"
+
+    if _is_uv_ephemeral(interpreter):
+        return InstallTarget(
+            kind="ephemeral", dist=dist, tool="", version=version,
+            install_argv=(), interpreter=interpreter,
+            reason="running from an ephemeral uvx cache",
+        )
 
     tool = _uv_tool_name(interpreter)
     if tool is not None:
@@ -187,7 +262,7 @@ def detect_install(version: str, *, exe: str | None = None) -> InstallTarget:
             )
         return InstallTarget(
             kind="uv-tool", dist=dist, tool=tool, version=version,
-            install_argv=(_norm(uv), "tool", "install", "--force", pinned),
+            install_argv=(_norm(uv), "tool", "install", "--force", "--refresh-package", dist, pinned),
             interpreter=interpreter,
         )
 
@@ -278,10 +353,26 @@ def launch_update(payload: dict, *, python: str | None = None) -> subprocess.Pop
     # module is imported by the settings page on every launch.
     import deploy
 
-    script = pathlib.Path(deploy.__file__).parent / "self_update.py"
-    command = [python or sys.executable, str(script)]
+    log_dir = log_path.parent
+    try:
+        (log_dir / FAILED_MARKER_NAME).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    source_script = pathlib.Path(deploy.__file__).parent / "self_update.py"
+    staged_script = log_dir / STAGED_RUNNER_NAME
+    try:
+        staged_script.write_bytes(source_script.read_bytes())
+        runner_script = staged_script
+        runner_cwd = str(log_dir)
+    except OSError:
+        runner_script = source_script
+        runner_cwd = str(pathlib.Path.home())
+
+    helper_py, isolated = _resolve_helper_python(python)
+    command = [helper_py, *(["-I"] if isolated else []), str(runner_script)]
     encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    popen_kwargs = {}
+    popen_kwargs: dict = {"cwd": runner_cwd}
     if payload_path is None:
         # stdin hand-off: the helper reads the same JSON from "-" and the app
         # process is on its way out, so the pipe lifetime is not an issue.
@@ -291,7 +382,12 @@ def launch_update(payload: dict, *, python: str | None = None) -> subprocess.Pop
     else:
         command.append(str(payload_path))
     if os.name == "nt":
-        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_CONSOLE
+        offscreen = str(os.environ.get("QT_QPA_PLATFORM", "")).strip().lower().startswith("offscreen")
+        popen_kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            if offscreen
+            else subprocess.CREATE_NEW_CONSOLE
+        )
     else:
         popen_kwargs["start_new_session"] = True
     stdin_data = popen_kwargs.pop("stdin_data", None)
