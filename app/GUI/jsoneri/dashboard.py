@@ -4,15 +4,20 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 
-from .models import ServiceCardState, ServiceStatusEntry, StatusSnapshot
+from .models import (
+    ServiceCardState,
+    ServiceStatusEntry,
+    StatusSnapshot,
+    ensure_reserved_palace_entries,
+)
 
 BEIJING_TZ = timezone(timedelta(hours=8), "Asia/Shanghai")
 
 CARD_COLORS = {
-    ServiceCardState.NORMAL: "#a3a3a3",
-    ServiceCardState.INVALID: "#ef4444",
-    ServiceCardState.SUCCESS: "#178d00",
-    ServiceCardState.PLACEHOLDER: "#737373",
+    ServiceCardState.NORMAL: "#71717a",
+    ServiceCardState.INVALID: "#dc2626",
+    ServiceCardState.SUCCESS: "#15803d",
+    ServiceCardState.PLACEHOLDER: "#71717a",
 }
 
 
@@ -196,6 +201,15 @@ class JsoneriPalacesDashboardStore:
     def accept_status(self, generation: int, snapshot: StatusSnapshot) -> bool:
         if generation != self._in_flight_generation:
             return False
+        if snapshot.services:
+            ensured = ensure_reserved_palace_entries(snapshot.services)
+            if ensured != snapshot.services:
+                snapshot = StatusSnapshot(
+                    api_version=snapshot.api_version,
+                    server_time=snapshot.server_time,
+                    stale_threshold=snapshot.stale_threshold,
+                    services=ensured,
+                )
         self._snapshot = snapshot
         self._in_flight_generation = 0
         self.connection = DashboardConnection.CONNECTED

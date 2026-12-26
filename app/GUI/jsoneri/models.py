@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
-
 
 API_VERSION = "jsoneri.probe.v1"
 AVAILABLE_INSTANCE_STATE = "available"
@@ -24,6 +25,51 @@ FORBIDDEN_SERVICE_NAMES = frozenset(
         "raw-image",
         "ai-tools",
     }
+)
+RESERVED_COZY_PALACE_NAME = "cozyPalace"
+_BEDROOM_ICON_TOKENS = frozenset(
+    {
+        "bedroom",
+        "room",
+        "cozy",
+        "cozy-room",
+        "home",
+        "house",
+        "nest",
+        "dorm",
+        "game",
+        "handheld",
+        "doll",
+        "palace-room",
+    }
+)
+_NON_BEDROOM_ICON_TOKENS = frozenset(
+    {
+        "raw-image",
+        "image",
+        "img",
+        "music",
+        "intermediary",
+        "activity",
+        "ai-tools",
+        "bot",
+    }
+)
+_BEDROOM_NAME_KEYWORDS: tuple[str, ...] = (
+    "cozy",
+    "room",
+    "bedroom",
+    "home",
+    "nest",
+    "boudoir",
+    "dorm",
+    "doll",
+    "cabin",
+    "loft",
+    "game",
+    "handheld",
+    "小窝",
+    "卧室",
 )
 
 
@@ -91,11 +137,55 @@ class StatusSnapshot:
     services: tuple[ServiceStatusEntry, ...]
 
 
+def _is_bedroom_archetype_entry(entry: ServiceStatusEntry) -> bool:
+    token = str(entry.icon or "").strip().casefold().replace("_", "-")
+    if token in _BEDROOM_ICON_TOKENS:
+        return True
+    if token in _NON_BEDROOM_ICON_TOKENS:
+        return False
+    haystack = f"{entry.name} {entry.label}".casefold()
+    return any(keyword in haystack for keyword in _BEDROOM_NAME_KEYWORDS)
+
+
+def _build_reserved_cozy_palace_entry() -> ServiceStatusEntry:
+    return ServiceStatusEntry(
+        name=RESERVED_COZY_PALACE_NAME,
+        label=RESERVED_COZY_PALACE_NAME,
+        description="3D bedroom & handheld game. Reserved, not yet open.",
+        icon="bedroom",
+        card_state=ServiceCardState.PLACEHOLDER,
+        response=ServiceResponse(
+            code="service.placeholder.not_open",
+            message="Coming soon.",
+            detail="This station is reserved and not open yet.",
+        ),
+        route=ServiceRoute(available=False, url=""),
+        instances=(),
+        available_count=0,
+        total_count=0,
+    )
+
+
+def ensure_reserved_palace_entries(
+    services: Sequence[ServiceStatusEntry],
+) -> tuple[ServiceStatusEntry, ...]:
+    entries = tuple(services)
+    if not entries:
+        return entries
+    if any(_is_bedroom_archetype_entry(entry) for entry in entries):
+        return entries
+    insert_at = next(
+        (idx for idx, entry in enumerate(entries) if entry.card_state == ServiceCardState.PLACEHOLDER),
+        len(entries),
+    )
+    return (*entries[:insert_at], _build_reserved_cozy_palace_entry(), *entries[insert_at:])
+
+
 def normalize_api_base_url(raw_url: object) -> str:
     url = str(raw_url or "").strip().rstrip("/")
     if not url:
         return ""
-    if not (url.startswith("http://") or url.startswith("https://")):
+    if not url.startswith(("http://", "https://")):
         raise ValueError("jsoneriPalacesProbe API URL must start with http:// or https://.")
     return url
 
@@ -110,9 +200,11 @@ def normalize_status_payload(payload: Any) -> StatusSnapshot:
     services_data = data.get("services")
     if not isinstance(services_data, list):
         raise TypeError("services must be an array.")
-    services = tuple(
-        _normalize_service(service_payload, server_time=server_time, stale_threshold=stale_threshold)
-        for service_payload in services_data
+    services = ensure_reserved_palace_entries(
+        tuple(
+            _normalize_service(service_payload, server_time=server_time, stale_threshold=stale_threshold)
+            for service_payload in services_data
+        )
     )
     return StatusSnapshot(
         api_version=api_version,
@@ -258,6 +350,6 @@ def _optional_number(value: object, field_name: str) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"{field_name} must be a finite number.")
     number = float(value)
-    if number != number or number in {float("inf"), float("-inf")}:
+    if not math.isfinite(number):
         raise TypeError(f"{field_name} must be a finite number.")
     return number

@@ -1,131 +1,332 @@
-/* Jsoneri QSS template and theme tokens */
+/* Jsoneri Fluent 2 Pass-Ticket QSS template and theme tokens */
 
 /* @tokens light */
-HEADER_BORDER = rgba(125, 125, 125, 0.22);
-HEADER_BACKGROUND = rgba(125, 125, 125, 0.06);
-TITLE_TEXT = rgba(9, 9, 11, 0.97);
-STATE_MESSAGE = rgba(115, 115, 115, 0.92);
-CARD_BORDER = rgba(125, 125, 125, 0.22);
-CARD_BACKGROUND = rgba(255, 255, 255, 0.92);
-CARD_HEADER_BORDER = rgba(125, 125, 125, 0.12);
-CARD_HEADER_BACKGROUND = rgba(245, 245, 245, 0.72);
-CARD_TITLE = #262626;
-CARD_CONTENT_BACKGROUND = rgba(250, 250, 250, 0.86);
-FROST_NORMAL = rgba(255, 255, 255, 0.38);
-FROST_INVALID = rgba(239, 68, 68, 0.10);
-FROST_LOCK_BORDER = rgba(255, 255, 255, 0.46);
-FROST_LOCK_BACKGROUND = rgba(245, 245, 245, 0.42);
-RESPONSE_MESSAGE = #262626;
-RESPONSE_DETAIL = #737373;
-CHECKING_BACKGROUND = rgba(255, 255, 255, 0.93);
-CHECKING_TRACK = rgba(115, 115, 115, 0.18);
+CANVAS_BG = #f3f3f3;
+HEADER_BG = rgba(255, 255, 255, 0.88);
+HEADER_BORDER = rgba(0, 0, 0, 0.07);
+HEADER_CHIP_BG = rgba(0, 0, 0, 0.045);
+TITLE_TEXT = #1a1a1a;
+SUBTLE_TEXT = #525252;
+CONN_PILL_BG = rgba(0, 0, 0, 0.04);
+CONN_PILL_BORDER = rgba(0, 0, 0, 0.06);
+STATE_BANNER_BG = #ffffff;
+STATE_BANNER_BORDER = rgba(0, 0, 0, 0.08);
+CARD_BG = #ffffff;
+CARD_BG_HOVER = #fcfcfd;
+CARD_BG_PRESSED = #f6f6f8;
+CARD_BG_INVALID = #fff6f6;
+CARD_BG_INVALID_HOVER = #fff1f1;
+CARD_BG_INVALID_PRESSED = #ffebeb;
+CARD_BORDER_TOP = rgba(0, 0, 0, 0.07);
+CARD_BORDER = rgba(0, 0, 0, 0.09);
+CARD_BORDER_BOTTOM = rgba(0, 0, 0, 0.15);
+CARD_BORDER_HOVER = rgba(0, 0, 0, 0.20);
+CARD_BORDER_INVALID = rgba(196, 43, 28, 0.34);
+TEAR_LINE = rgba(0, 0, 0, 0.15);
+TEAR_LINE_INVALID = rgba(196, 43, 28, 0.24);
+TEAR_WAVE_CORE = #ff9500;
+TEAR_WAVE_ACCENT = #f59e0b;
+TEAR_WAVE_GLOW = rgba(245, 158, 11, 0.28);
+ICON_CHIP_BG = rgba(92, 84, 255, 0.075);
+ICON_CHIP_BORDER = rgba(92, 84, 255, 0.13);
+ICON_CHIP_FG = #262630;
+STAGE_BG = transparent;
+STAGE_BORDER = rgba(0, 0, 0, 0.08);
+POLAROID_BG = #ffffff;
+POLAROID_BORDER = rgba(15, 23, 42, 0.17);
+POLAROID_INNER_BORDER = rgba(15, 23, 42, 0.12);
+POLAROID_SHADOW = rgba(15, 23, 42, 0.11);
+POLAROID_TAPE_BG = rgba(255, 250, 235, 0.84);
+POLAROID_TAPE_BORDER = rgba(148, 163, 184, 0.34);
+POLAROID_BADGE_BG = rgba(15, 23, 42, 0.84);
+POLAROID_BADGE_BORDER = rgba(255, 255, 255, 0.26);
+POLAROID_BADGE_DOT = #22c55e;
+POLAROID_BADGE_FG = #ffffff;
+RESPONSE_MESSAGE = #18181b;
+RESPONSE_DETAIL = #4a4a52;
+CTA_PRIMARY_BG = #5c54ff;
+CTA_PRIMARY_BG_HOVER = #4f46e5;
+CTA_PRIMARY_BG_PRESSED = #4338ca;
+CTA_PRIMARY_FG = #ffffff;
+CTA_PRIMARY_DISABLED_BG = #c7c4f7;
+CTA_PRIMARY_DISABLED_FG = #ffffff;
+BTN_SECONDARY_BG = #f4f4f6;
+BTN_SECONDARY_BG_HOVER = #ebebf0;
+BTN_SECONDARY_BG_PRESSED = #e2e2e8;
+BTN_SECONDARY_BORDER = rgba(0, 0, 0, 0.12);
+BTN_SECONDARY_FG = #1f1f23;
+BTN_SECONDARY_DISABLED_BG = rgba(0, 0, 0, 0.04);
+BTN_SECONDARY_DISABLED_BORDER = rgba(0, 0, 0, 0.07);
+BTN_SECONDARY_DISABLED_FG = #71717a;
+BTN_LOCKED_BG = rgba(113, 113, 122, 0.08);
+BTN_LOCKED_BORDER = rgba(113, 113, 122, 0.16);
+BTN_LOCKED_FG = #4a4a52;
+CHECKING_BG = rgba(255, 255, 255, 0.78);
+CHECKING_TRACK = rgba(0, 0, 0, 0.08);
+PILL_SUCCESS_FG = #0b5d27;
+PILL_SUCCESS_BG = rgba(22, 163, 74, 0.13);
+PILL_SUCCESS_DOT = #15803d;
+PILL_INVALID_FG = #991b1b;
+PILL_INVALID_BG = rgba(220, 38, 38, 0.11);
+PILL_INVALID_DOT = #dc2626;
+PILL_CHECKING_FG = #784200;
+PILL_CHECKING_BG = rgba(217, 119, 6, 0.13);
+PILL_CHECKING_DOT = #d97706;
+PILL_NORMAL_FG = #38383f;
+PILL_NORMAL_BG = rgba(113, 113, 122, 0.13);
+PILL_NORMAL_DOT = #71717a;
+PILL_LOCK_FG = #4a4a52;
+PILL_LOCK_BG = rgba(113, 113, 122, 0.09);
+PILL_LOCK_DOT = #8e8e98;
 /* @endtokens */
 
 /* @tokens dark */
-HEADER_BORDER = rgba(244, 244, 245, 0.14);
-HEADER_BACKGROUND = rgba(244, 244, 245, 0.06);
-TITLE_TEXT = rgba(250, 250, 250, 0.97);
-STATE_MESSAGE = rgba(212, 212, 216, 0.78);
-CARD_BORDER = rgba(244, 244, 245, 0.14);
-CARD_BACKGROUND = rgba(24, 24, 27, 0.94);
-CARD_HEADER_BORDER = rgba(244, 244, 245, 0.10);
-CARD_HEADER_BACKGROUND = rgba(39, 39, 42, 0.72);
-CARD_TITLE = #f4f4f5;
-CARD_CONTENT_BACKGROUND = rgba(28, 28, 31, 0.90);
-FROST_NORMAL = rgba(9, 9, 11, 0.38);
-FROST_INVALID = rgba(239, 68, 68, 0.16);
-FROST_LOCK_BORDER = rgba(244, 244, 245, 0.18);
-FROST_LOCK_BACKGROUND = rgba(39, 39, 42, 0.42);
-RESPONSE_MESSAGE = #f4f4f5;
-RESPONSE_DETAIL = #a1a1aa;
-CHECKING_BACKGROUND = rgba(24, 24, 27, 0.94);
-CHECKING_TRACK = rgba(244, 244, 245, 0.16);
+CANVAS_BG = #202020;
+HEADER_BG = rgba(43, 43, 43, 0.88);
+HEADER_BORDER = rgba(255, 255, 255, 0.08);
+HEADER_CHIP_BG = rgba(255, 255, 255, 0.065);
+TITLE_TEXT = #f5f5f5;
+SUBTLE_TEXT = #c8c8ce;
+CONN_PILL_BG = rgba(255, 255, 255, 0.06);
+CONN_PILL_BORDER = rgba(255, 255, 255, 0.08);
+STATE_BANNER_BG = #2b2b2b;
+STATE_BANNER_BORDER = rgba(255, 255, 255, 0.09);
+CARD_BG = #2b2b2b;
+CARD_BG_HOVER = #323232;
+CARD_BG_PRESSED = #272727;
+CARD_BG_INVALID = #312527;
+CARD_BG_INVALID_HOVER = #38292c;
+CARD_BG_INVALID_PRESSED = #2c2123;
+CARD_BORDER_TOP = rgba(255, 255, 255, 0.13);
+CARD_BORDER = rgba(255, 255, 255, 0.085);
+CARD_BORDER_BOTTOM = rgba(255, 255, 255, 0.07);
+CARD_BORDER_HOVER = rgba(255, 255, 255, 0.18);
+CARD_BORDER_INVALID = rgba(248, 113, 113, 0.34);
+TEAR_LINE = rgba(255, 255, 255, 0.15);
+TEAR_LINE_INVALID = rgba(248, 113, 113, 0.25);
+TEAR_WAVE_CORE = #ff9500;
+TEAR_WAVE_ACCENT = #fbbf24;
+TEAR_WAVE_GLOW = rgba(255, 149, 0, 0.34);
+ICON_CHIP_BG = rgba(124, 118, 255, 0.13);
+ICON_CHIP_BORDER = rgba(148, 144, 255, 0.18);
+ICON_CHIP_FG = #f0f0f5;
+STAGE_BG = transparent;
+STAGE_BORDER = rgba(255, 255, 255, 0.08);
+POLAROID_BG = #3a3a40;
+POLAROID_BORDER = rgba(255, 255, 255, 0.19);
+POLAROID_INNER_BORDER = rgba(0, 0, 0, 0.35);
+POLAROID_SHADOW = rgba(0, 0, 0, 0.36);
+POLAROID_TAPE_BG = rgba(255, 255, 255, 0.16);
+POLAROID_TAPE_BORDER = rgba(255, 255, 255, 0.22);
+POLAROID_BADGE_BG = rgba(12, 15, 23, 0.88);
+POLAROID_BADGE_BORDER = rgba(255, 255, 255, 0.24);
+POLAROID_BADGE_DOT = #4ade80;
+POLAROID_BADGE_FG = #ffffff;
+RESPONSE_MESSAGE = #f0f0f4;
+RESPONSE_DETAIL = #c2c2ca;
+CTA_PRIMARY_BG = #5c54ff;
+CTA_PRIMARY_BG_HOVER = #4f46e5;
+CTA_PRIMARY_BG_PRESSED = #4338ca;
+CTA_PRIMARY_FG = #ffffff;
+CTA_PRIMARY_DISABLED_BG = #3f3c78;
+CTA_PRIMARY_DISABLED_FG = rgba(255, 255, 255, 0.65);
+BTN_SECONDARY_BG = #37373c;
+BTN_SECONDARY_BG_HOVER = #414147;
+BTN_SECONDARY_BG_PRESSED = #303035;
+BTN_SECONDARY_BORDER = rgba(255, 255, 255, 0.12);
+BTN_SECONDARY_FG = #f2f2f5;
+BTN_SECONDARY_DISABLED_BG = rgba(255, 255, 255, 0.05);
+BTN_SECONDARY_DISABLED_BORDER = rgba(255, 255, 255, 0.08);
+BTN_SECONDARY_DISABLED_FG = #a1a1aa;
+BTN_LOCKED_BG = rgba(255, 255, 255, 0.05);
+BTN_LOCKED_BORDER = rgba(255, 255, 255, 0.09);
+BTN_LOCKED_FG = #c2c2ca;
+CHECKING_BG = rgba(35, 35, 35, 0.78);
+CHECKING_TRACK = rgba(255, 255, 255, 0.10);
+PILL_SUCCESS_FG = #86efac;
+PILL_SUCCESS_BG = rgba(34, 197, 94, 0.18);
+PILL_SUCCESS_DOT = #4ade80;
+PILL_INVALID_FG = #fecaca;
+PILL_INVALID_BG = rgba(239, 68, 68, 0.18);
+PILL_INVALID_DOT = #f87171;
+PILL_CHECKING_FG = #fde68a;
+PILL_CHECKING_BG = rgba(245, 158, 11, 0.16);
+PILL_CHECKING_DOT = #fbbf24;
+PILL_NORMAL_FG = #e4e4e7;
+PILL_NORMAL_BG = rgba(161, 161, 170, 0.15);
+PILL_NORMAL_DOT = #a1a1aa;
+PILL_LOCK_FG = #c8c8d0;
+PILL_LOCK_BG = rgba(113, 113, 122, 0.15);
+PILL_LOCK_DOT = #8e8e98;
 /* @endtokens */
 
 /* @section interface */
+QFrame#JsoneriPalacesProbeInterface {
+    background: ${CANVAS_BG};
+    border: none;
+}
 QFrame#JsoneriPalacesProbeHeader {
+    background: ${HEADER_BG};
     border: 1px solid ${HEADER_BORDER};
     border-radius: 8px;
-    background: ${HEADER_BACKGROUND};
+}
+QFrame#JsoneriPalacesHeaderChip {
+    background: ${HEADER_CHIP_BG};
+    border-radius: 8px;
 }
 QLabel#JsoneriPalacesTitle {
-    font-size: 15px;
-    font-weight: 700;
     color: ${TITLE_TEXT};
-}
-QLabel#JsoneriPalacesStateMessage {
-    color: ${STATE_MESSAGE};
-    padding: 6px;
-}
-QScrollArea#JsoneriPalacesCardScroll {
-    border: none;
+    font-size: 16px;
+    font-weight: 600;
     background: transparent;
 }
-QFrame#JsoneriServiceCard {
-    border: 1px solid ${CARD_BORDER};
-    border-radius: 8px;
-    background: ${CARD_BACKGROUND};
+QFrame#JsoneriPalacesConnectionPill {
+    background: ${CONN_PILL_BG};
+    border: 1px solid ${CONN_PILL_BORDER};
+    border-radius: 14px;
 }
-QFrame#JsoneriServiceCardHeader {
-    border-bottom: 1px solid ${CARD_HEADER_BORDER};
-    background: ${CARD_HEADER_BACKGROUND};
-    border-top-left-radius: 8px;
-    border-top-right-radius: 8px;
+QLabel#JsoneriPalacesConnectionLabel {
+    color: ${SUBTLE_TEXT};
+    font-size: 12px;
+    font-weight: 500;
+    background: transparent;
+}
+QFrame#JsoneriPalacesCardSurface {
+    background: transparent;
+    border: none;
+}
+QFrame#JsoneriPalacesLoadingShell {
+    background: transparent;
+    border: none;
+}
+QLabel#JsoneriPalacesLoadingLabel {
+    color: ${SUBTLE_TEXT};
+    font-size: 13px;
+    background: transparent;
+    border: none;
+}
+QLabel#JsoneriPalacesStateMessage {
+    color: ${SUBTLE_TEXT};
+    background: ${STATE_BANNER_BG};
+    border: 1px solid ${STATE_BANNER_BORDER};
+    border-radius: 8px;
+    padding: 14px 18px;
+}
+QScrollArea#JsoneriPalacesCardScroll,
+QWidget#JsoneriPalacesCardGridHost {
+    background: transparent;
+    border: none;
+}
+QFrame#JsoneriServiceCard {
+    background: transparent;
+    border: none;
+}
+QFrame#JsoneriServiceIconChip {
+    background: ${ICON_CHIP_BG};
+    border: 1px solid ${ICON_CHIP_BORDER};
+    border-radius: 7px;
+}
+QLabel#JsoneriServiceCardIcon {
+    background: transparent;
+    border: none;
 }
 QLabel#JsoneriServiceCardTitle {
-    font-size: 13px;
-    font-weight: 700;
-    color: ${CARD_TITLE};
+    color: ${TITLE_TEXT};
+    font-size: 14px;
+    font-weight: 600;
+    background: transparent;
 }
-QFrame#JsoneriServiceCardContent {
-    background: ${CARD_CONTENT_BACKGROUND};
-    border-bottom-left-radius: 8px;
-    border-bottom-right-radius: 8px;
+QWidget#JsoneriCardStage {
+    background: transparent;
+    border: none;
 }
-QFrame#JsoneriFrost_normalCard {
-    background: ${FROST_NORMAL};
-}
-QFrame#JsoneriFrost_invalidCard {
-    background: ${FROST_INVALID};
-}
-QFrame#JsoneriFrost_lockCard {
-    border: 1px solid ${FROST_LOCK_BORDER};
-    background: ${FROST_LOCK_BACKGROUND};
+QWidget#JsoneriServiceCardFooter {
+    background: transparent;
+    border: none;
 }
 QLabel#JsoneriCardResponseMessage {
-    font-size: 13px;
-    font-weight: 700;
     color: ${RESPONSE_MESSAGE};
+    font-size: 12px;
+    font-weight: 600;
+    background: transparent;
 }
 QLabel#JsoneriCardResponseDetail {
-    font-size: 12px;
     color: ${RESPONSE_DETAIL};
+    font-size: 11px;
+    background: transparent;
+}
+/* @endsection */
+
+/* @section primary_cta_button */
+PrimaryPushButton#JsoneriActionButton_expandBtn {
+    color: ${CTA_PRIMARY_FG};
+    background-color: ${CTA_PRIMARY_BG};
+    border: 1px solid ${CTA_PRIMARY_BG};
+    border-radius: 15px;
+    font-size: 12px;
+    font-weight: 600;
+}
+PrimaryPushButton#JsoneriActionButton_expandBtn:hover {
+    background-color: ${CTA_PRIMARY_BG_HOVER};
+    border-color: ${CTA_PRIMARY_BG_HOVER};
+}
+PrimaryPushButton#JsoneriActionButton_expandBtn:pressed {
+    background-color: ${CTA_PRIMARY_BG_PRESSED};
+    border-color: ${CTA_PRIMARY_BG_PRESSED};
+}
+PrimaryPushButton#JsoneriActionButton_expandBtn:disabled {
+    color: ${CTA_PRIMARY_DISABLED_FG};
+    background-color: ${CTA_PRIMARY_DISABLED_BG};
+    border-color: ${CTA_PRIMARY_DISABLED_BG};
+}
+/* @endsection */
+
+/* @section secondary_action_button */
+PushButton {
+    color: ${BTN_SECONDARY_FG};
+    background-color: ${BTN_SECONDARY_BG};
+    border: 1px solid ${BTN_SECONDARY_BORDER};
+    border-radius: 15px;
+    font-size: 12px;
+    font-weight: 600;
+}
+PushButton:hover {
+    background-color: ${BTN_SECONDARY_BG_HOVER};
+}
+PushButton:pressed {
+    background-color: ${BTN_SECONDARY_BG_PRESSED};
+}
+PushButton:disabled {
+    color: ${BTN_SECONDARY_DISABLED_FG};
+    background-color: ${BTN_SECONDARY_DISABLED_BG};
+    border-color: ${BTN_SECONDARY_DISABLED_BORDER};
 }
 /* @endsection */
 
 /* @section checking_layer */
 QFrame#JsoneriCheckingLayer {
-    border-left: 4px solid ${CHECKING_ACCENT};
-    background: ${CHECKING_BACKGROUND};
+    background: ${CHECKING_BG};
+    border-bottom-left-radius: 7px;
+    border-bottom-right-radius: 7px;
 }
 QFrame#JsoneriCheckingProgressTrack {
-    border-radius: 6px;
     background: ${CHECKING_TRACK};
+    border-radius: 2px;
 }
 /* @endsection */
 
 /* @section connection_dot */
 QLabel#JsoneriPalacesConnectionDot {
-    border-radius: 5px;
+    border-radius: 4px;
     background: ${CONNECTION_COLOR};
 }
 /* @endsection */
 
 /* @section site_preview_shell */
-QFrame#JsoneriServiceCardContent {
-    background: transparent;
-}
+QWidget#JsoneriCardStage,
+QFrame#JsoneriServiceCardContent,
 QFrame#JsoneriCardBackground {
     background: transparent;
+    border: none;
 }
 /* @endsection */

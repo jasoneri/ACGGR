@@ -46,6 +46,8 @@ _BEDROOM_KEYWORDS: tuple[str, ...] = (
     "doll",
     "cabin",
     "loft",
+    "game",
+    "handheld",
     "小窝",
     "卧室",
 )
