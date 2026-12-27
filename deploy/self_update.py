@@ -208,7 +208,10 @@ def _uv_pypi_fallback_argv(install: list[str]) -> list[str] | None:
         return None
     if OFFICIAL_PYPI_SIMPLE in install:
         return None
-    return [*install, "--index", OFFICIAL_PYPI_SIMPLE, "--index-strategy", "unsafe-best-match"]
+    extra = ["--index", OFFICIAL_PYPI_SIMPLE]
+    if not any(arg == "--index-strategy" or arg.startswith("--index-strategy=") for arg in install):
+        extra.extend(["--index-strategy", "unsafe-best-match"])
+    return [*install[:-1], *extra, install[-1]]
 
 
 def _write_failure_marker(log_path: pathlib.Path, version: str, exit_code: int) -> None:
